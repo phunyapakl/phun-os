@@ -1,8 +1,42 @@
+import { useEffect, useState } from 'react'
+import { supabase, configMissing } from './supabaseClient.js'
+import Login from './Login.jsx'
+
 export default function App() {
+  const [session, setSession] = useState(null)
+  const [checking, setChecking] = useState(true)
+
+  useEffect(() => {
+    if (configMissing) {
+      setChecking(false)
+      return
+    }
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session)
+      setChecking(false)
+    })
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, s) => setSession(s))
+    return () => sub.subscription.unsubscribe()
+  }, [])
+
+  if (configMissing) {
+    return (
+      <div style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
+        <h2>ยังไม่ได้ตั้งค่า Supabase</h2>
+        <p>ต้องใส่ VITE_SUPABASE_URL และ VITE_SUPABASE_ANON_KEY ก่อน</p>
+      </div>
+    )
+  }
+
+  if (checking) return <div style={{ padding: 24 }}>กำลังโหลด...</div>
+
+  if (!session) return <Login />
+
   return (
-    <div style={{ fontFamily: 'sans-serif', padding: 24 }}>
+    <div style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
       <h1>PHUN OS</h1>
-      <p>Hello World - M0 สำเร็จ</p>
+      <p>เข้าสู่ระบบแล้ว: {session.user.email}</p>
+      <button onClick={() => supabase.auth.signOut()}>ออกจากระบบ</button>
     </div>
   )
 }
