@@ -32,6 +32,7 @@ export default function Tasks() {
   const [title, setTitle] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
   const [dueDate, setDueDate] = useState('')
+  const [filterId, setFilterId] = useState('') // '' = ทุก Workspace
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -102,11 +103,12 @@ export default function Tasks() {
     setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
   }
 
-  async function renameTask(task, newTitle) {
+  // แก้ชื่อและ/หรือวันที่กำหนดส่ง (fields = { title, due_date })
+  async function updateTask(task, fields) {
     setError('')
     const { data, error } = await supabase
       .from('tasks')
-      .update({ title: newTitle })
+      .update(fields)
       .eq('id', task.id)
       .select(COLS)
       .single()
@@ -134,12 +136,13 @@ export default function Tasks() {
 
   const today = todayStr()
   const nameOf = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
-  const open = tasks.filter((t) => t.status !== 'done').sort(byDueDate)
-  const done = tasks.filter((t) => t.status === 'done')
+  const visible = filterId ? tasks.filter((t) => t.workspace_id === filterId) : tasks
+  const open = visible.filter((t) => t.status !== 'done').sort(byDueDate)
+  const done = visible.filter((t) => t.status === 'done')
 
   if (loading) return <p>กำลังโหลด…</p>
 
-  const rowProps = { today, onToggle: toggleDone, onRename: renameTask, onDelete: deleteTask }
+  const rowProps = { today, onToggle: toggleDone, onUpdate: updateTask, onDelete: deleteTask }
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto' }}>
@@ -179,9 +182,27 @@ export default function Tasks() {
         </button>
       </form>
 
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+        <label htmlFor="filter-ws">แสดง:</label>
+        <select
+          id="filter-ws"
+          value={filterId}
+          onChange={(e) => setFilterId(e.target.value)}
+          style={{ padding: 6 }}
+        >
+          <option value="">ทุก Workspace</option>
+          {workspaces.map((w) => (
+            <option key={w.id} value={w.id}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
       {error && <p style={{ color: 'crimson' }}>เกิดข้อผิดพลาด: {error}</p>}
 
-      {open.length === 0 && done.length === 0 && <p>ยังไม่มีงาน เพิ่มงานแรกได้เลย</p>}
+      {tasks.length === 0 && <p>ยังไม่มีงาน เพิ่มงานแรกได้เลย</p>}
+      {tasks.length > 0 && visible.length === 0 && <p>ไม่มีงานใน Workspace นี้</p>}
 
       <ul style={{ listStyle: 'none', padding: 0 }}>
         {open.map((t) => (
@@ -203,25 +224,33 @@ export default function Tasks() {
   )
 }
 
-function TaskRow({ task, workspace, today, onToggle, onRename, onDelete }) {
+function TaskRow({ task, workspace, today, onToggle, onUpdate, onDelete }) {
   const isDone = task.status === 'done'
   const isOverdue = !isDone && !!task.due_date && task.due_date < today
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(task.title)
+  const [draftDate, setDraftDate] = useState(task.due_date || '')
+
+  function startEdit() {
+    setDraft(task.title)
+    setDraftDate(task.due_date || '')
+    setEditing(true)
+  }
 
   async function save() {
     const clean = draft.trim()
-    if (!clean || clean === task.title) {
-      setDraft(task.title)
-      setEditing(false)
+    const newDate = draftDate || null
+    if (!clean || (clean === task.title && newDate === (task.due_date || null))) {
+      cancel()
       return
     }
-    const ok = await onRename(task, clean)
+    const ok = await onUpdate(task, { title: clean, due_date: newDate })
     if (ok) setEditing(false)
   }
 
   function cancel() {
     setDraft(task.title)
+    setDraftDate(task.due_date || '')
     setEditing(false)
   }
 
@@ -234,6 +263,7 @@ function TaskRow({ task, workspace, today, onToggle, onRename, onDelete }) {
         padding: '8px 0',
         borderBottom: '1px solid #8884',
         opacity: isDone ? 0.55 : 1,
+        flexWrap: editing ? 'wrap' : 'nowrap',
       }}
     >
       <input type="checkbox" checked={isDone} onChange={() => onToggle(task)} />
@@ -248,7 +278,15 @@ function TaskRow({ task, workspace, today, onToggle, onRename, onDelete }) {
               if (e.key === 'Escape') cancel()
             }}
             autoFocus
-            style={{ flex: 1, padding: 6 }}
+            style={{ flex: '1 1 160px', padding: 6 }}
+          />
+          <input
+            type="date"
+            value={draftDate}
+            onChange={(e) => setDraftDate(e.target.value)}
+            title="วันที่กำหนดส่ง (ลบวันที่ = ไม่กำหนด)"
+            aria-label="วันที่กำหนดส่ง"
+            style={{ padding: 6 }}
           />
           <button onClick={save}>บันทึก</button>
           <button onClick={cancel}>ยกเลิก</button>
@@ -277,7 +315,7 @@ function TaskRow({ task, workspace, today, onToggle, onRename, onDelete }) {
             </small>
           )}
           <small style={{ opacity: 0.7 }}>{workspace}</small>
-          <button onClick={() => setEditing(true)} title="แก้ชื่อ" aria-label="แก้ชื่อ">
+          <button onClick={startEdit} title="แก้ไข" aria-label="แก้ไข">
             ✎
           </button>
           <button onClick={() => onDelete(task)} title="ลบ" aria-label="ลบ">
