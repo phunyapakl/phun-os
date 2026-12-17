@@ -52,7 +52,10 @@
 - [x] **M1-1** — หน้า Login (Supabase Auth) ใช้งานได้บน Cloudflare
 - [x] **M1-2** — รายการ Task: แสดงรายการ, เพิ่มงาน (ชื่อ + Workspace), ติ๊กเสร็จ/ยกเลิกติ๊ก (`src/Tasks.jsx`, ต่อใน `src/App.jsx`)
 - [x] **M1-3** — แก้ชื่องาน (✎) และลบงาน (🗑 พร้อมยืนยัน) ใน `src/Tasks.jsx`; "ลบ" = soft delete (status = `cancelled`) ไม่มีการแก้ schema ทดสอบบน Cloudflare ผ่าน
-- [ ] **M1-4 (ถัดไป):** ยังไม่เลือก (ตัวเลือก: กำหนดวัน due date, Workload planner)
+- [x] **M1-4 (ถัดไป):** ยังไม่เลือก (ตัวเลือก: กำหนดวัน due date, Workload planner)
+- [x] **M1-5** — ใน `src/Tasks.jsx`: แก้วันที่กำหนดส่งของงานที่มีอยู่ได้ในโหมดแก้ไข (✎ แก้ชื่อ+วันที่พร้อมกัน, ลบวันที่ได้) และเพิ่มตัวกรองรายการงานตาม Workspace (รีเซ็ตเป็น "ทุก Workspace" เมื่อ refresh) ไม่แก้ schema ทดสอบบน Cloudflare ผ่าน
+- [x] **M1-6** — ใน `src/Tasks.jsx`: ย้ายงานไป Workspace อื่นได้ในโหมดแก้ไข (✎ แก้ชื่อ+วันที่+Workspace พร้อมกัน) และตั้ง GitHub repo เป็น private แล้ว (deploy บน Cloudflare ยังทำงานปกติ) ไม่แก้ schema ทดสอบผ่าน
+- [ ] **M2 (ถัดไป):** Workload planner เริ่มเป็นขั้นย่อย (เช่น day_settings ก่อน แล้วค่อย plan_blocks)
 - [ ] Workload planner (วางแผนรายวัน/สัปดาห์)
 - [ ] Calendar sync
 - [ ] PWA
@@ -100,3 +103,4 @@
 | ธ.ค. 2026 | Login แบบอีเมล+รหัสผ่าน ไม่เปิดสมัครเอง | ผู้ใช้คนเดียว สร้าง user ใน Supabase เอง |
 | ธ.ค. 2026 | M1-2 ใช้ฟิลด์ title + workspace_id + status เท่านั้น งานเสร็จ = status 'done' | ทำเล็ก ไม่ต้องแก้ schema; ฟิลด์อื่นของ tasks เก็บไว้ใช้ใน Milestone หลัง |
 | ธ.ค. 2026 | "ลบงาน" ใช้ soft delete (status = cancelled) แทนลบจริง | ไม่ต้องเพิ่ม RLS policy ลบ ลดความเสี่ยงข้อมูลหาย กู้คืนได้ |
+| ธ.ค. 2026 | M1-6 ทำย้าย Workspace + ตั้ง repo เป็น private | หน้า Task ใช้งานได้ครบแล้ว ไม่จำเป็นต้องเปิดโค้ดสาธารณะ; การย้าย Workspace แก้ในโหมดแก้ไขเดิม ไม่เพิ่มหน้าใหม่ |
