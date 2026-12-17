@@ -142,7 +142,7 @@ export default function Tasks() {
 
   if (loading) return <p>กำลังโหลด…</p>
 
-  const rowProps = { today, onToggle: toggleDone, onUpdate: updateTask, onDelete: deleteTask }
+  const rowProps = { today, workspaces, onToggle: toggleDone, onUpdate: updateTask, onDelete: deleteTask }
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto' }}>
@@ -224,33 +224,40 @@ export default function Tasks() {
   )
 }
 
-function TaskRow({ task, workspace, today, onToggle, onUpdate, onDelete }) {
+function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDelete }) {
   const isDone = task.status === 'done'
   const isOverdue = !isDone && !!task.due_date && task.due_date < today
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(task.title)
   const [draftDate, setDraftDate] = useState(task.due_date || '')
+  const [draftWs, setDraftWs] = useState(task.workspace_id)
 
   function startEdit() {
     setDraft(task.title)
     setDraftDate(task.due_date || '')
+    setDraftWs(task.workspace_id)
     setEditing(true)
   }
 
   async function save() {
     const clean = draft.trim()
     const newDate = draftDate || null
-    if (!clean || (clean === task.title && newDate === (task.due_date || null))) {
+    const unchanged =
+      clean === task.title &&
+      newDate === (task.due_date || null) &&
+      draftWs === task.workspace_id
+    if (!clean || unchanged) {
       cancel()
       return
     }
-    const ok = await onUpdate(task, { title: clean, due_date: newDate })
+    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs })
     if (ok) setEditing(false)
   }
 
   function cancel() {
     setDraft(task.title)
     setDraftDate(task.due_date || '')
+    setDraftWs(task.workspace_id)
     setEditing(false)
   }
 
@@ -288,6 +295,19 @@ function TaskRow({ task, workspace, today, onToggle, onUpdate, onDelete }) {
             aria-label="วันที่กำหนดส่ง"
             style={{ padding: 6 }}
           />
+          <select
+            value={draftWs}
+            onChange={(e) => setDraftWs(e.target.value)}
+            title="ย้ายไป Workspace"
+            aria-label="Workspace"
+            style={{ padding: 6 }}
+          >
+            {workspaces.map((w) => (
+              <option key={w.id} value={w.id}>
+                {w.name}
+              </option>
+            ))}
+          </select>
           <button onClick={save}>บันทึก</button>
           <button onClick={cancel}>ยกเลิก</button>
         </>
