@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { supabase } from './supabaseClient.js'
 
+const COLS = 'id, title, status, workspace_id, created_at'
+
 export default function Tasks() {
   const [workspaces, setWorkspaces] = useState([])
   const [tasks, setTasks] = useState([])
@@ -20,7 +22,7 @@ export default function Tasks() {
           .order('sort_order'),
         supabase
           .from('tasks')
-          .select('id, title, status, workspace_id, created_at')
+          .select(COLS)
           .neq('status', 'cancelled')
           .order('created_at', { ascending: false }),
       ])
@@ -45,7 +47,7 @@ export default function Tasks() {
     const { data, error } = await supabase
       .from('tasks')
       .insert({ title: clean, workspace_id: workspaceId })
-      .select('id, title, status, workspace_id, created_at')
+      .select(COLS)
       .single()
     setSaving(false)
     if (error) {
@@ -66,7 +68,7 @@ export default function Tasks() {
         completed_at: isDone ? null : new Date().toISOString(),
       })
       .eq('id', task.id)
-      .select('id, title, status, workspace_id, created_at')
+      .select(COLS)
       .single()
     if (error) {
       setError(error.message)
@@ -75,11 +77,43 @@ export default function Tasks() {
     setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
   }
 
+  async function renameTask(task, newTitle) {
+    setError('')
+    const { data, error } = await supabase
+      .from('tasks')
+      .update({ title: newTitle })
+      .eq('id', task.id)
+      .select(COLS)
+      .single()
+    if (error) {
+      setError(error.message)
+      return false
+    }
+    setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
+    return true
+  }
+
+  async function deleteTask(task) {
+    if (!window.confirm(`ลบงาน "${task.title}" ?`)) return
+    setError('')
+    const { error } = await supabase
+      .from('tasks')
+      .update({ status: 'cancelled' })
+      .eq('id', task.id)
+    if (error) {
+      setError(error.message)
+      return
+    }
+    setTasks(tasks.filter((t) => t.id !== task.id))
+  }
+
   const nameOf = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
   const open = tasks.filter((t) => t.status !== 'done')
   const done = tasks.filter((t) => t.status === 'done')
 
   if (loading) return <p>กำลังโหลด…</p>
+
+  const rowProps = { onToggle: toggleDone, onRename: renameTask, onDelete: deleteTask }
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto' }}>
@@ -117,7 +151,7 @@ export default function Tasks() {
 
       <ul style={{ listStyle: 'none', padding: 0 }}>
         {open.map((t) => (
-          <TaskRow key={t.id} task={t} workspace={nameOf(t.workspace_id)} onToggle={toggleDone} />
+          <TaskRow key={t.id} task={t} workspace={nameOf(t.workspace_id)} {...rowProps} />
         ))}
       </ul>
 
@@ -126,7 +160,7 @@ export default function Tasks() {
           <h3 style={{ opacity: 0.7 }}>เสร็จแล้ว ({done.length})</h3>
           <ul style={{ listStyle: 'none', padding: 0 }}>
             {done.map((t) => (
-              <TaskRow key={t.id} task={t} workspace={nameOf(t.workspace_id)} onToggle={toggleDone} />
+              <TaskRow key={t.id} task={t} workspace={nameOf(t.workspace_id)} {...rowProps} />
             ))}
           </ul>
         </>
@@ -135,8 +169,27 @@ export default function Tasks() {
   )
 }
 
-function TaskRow({ task, workspace, onToggle }) {
+function TaskRow({ task, workspace, onToggle, onRename, onDelete }) {
   const isDone = task.status === 'done'
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState(task.title)
+
+  async function save() {
+    const clean = draft.trim()
+    if (!clean || clean === task.title) {
+      setDraft(task.title)
+      setEditing(false)
+      return
+    }
+    const ok = await onRename(task, clean)
+    if (ok) setEditing(false)
+  }
+
+  function cancel() {
+    setDraft(task.title)
+    setEditing(false)
+  }
+
   return (
     <li
       style={{
@@ -149,8 +202,36 @@ function TaskRow({ task, workspace, onToggle }) {
       }}
     >
       <input type="checkbox" checked={isDone} onChange={() => onToggle(task)} />
-      <span style={{ flex: 1, textDecoration: isDone ? 'line-through' : 'none' }}>{task.title}</span>
-      <small style={{ opacity: 0.7 }}>{workspace}</small>
+
+      {editing ? (
+        <>
+          <input
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') save()
+              if (e.key === 'Escape') cancel()
+            }}
+            autoFocus
+            style={{ flex: 1, padding: 6 }}
+          />
+          <button onClick={save}>บันทึก</button>
+          <button onClick={cancel}>ยกเลิก</button>
+        </>
+      ) : (
+        <>
+          <span style={{ flex: 1, textDecoration: isDone ? 'line-through' : 'none' }}>
+            {task.title}
+          </span>
+          <small style={{ opacity: 0.7 }}>{workspace}</small>
+          <button onClick={() => setEditing(true)} title="แก้ชื่อ" aria-label="แก้ชื่อ">
+            ✎
+          </button>
+          <button onClick={() => onDelete(task)} title="ลบ" aria-label="ลบ">
+            🗑
+          </button>
+        </>
+      )}
     </li>
   )
 }
