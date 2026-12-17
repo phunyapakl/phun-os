@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { supabase, configMissing } from './supabaseClient.js'
 import Login from './Login.jsx'
+import Tasks from './Tasks.jsx'
 
 export default function App() {
   const [session, setSession] = useState(null)
@@ -34,9 +35,24 @@ export default function App() {
 
   return (
     <div style={{ padding: 24, fontFamily: 'system-ui, sans-serif' }}>
-      <h1>PHUN OS</h1>
-      <p>เข้าสู่ระบบแล้ว: {session.user.email}</p>
-      <button onClick={() => supabase.auth.signOut()}>ออกจากระบบ</button>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: 8,
+          maxWidth: 560,
+          margin: '0 auto 16px',
+        }}
+      >
+        <h1 style={{ margin: 0 }}>PHUN OS</h1>
+        <div>
+          <small>{session.user.email}</small>{' '}
+          <button onClick={() => supabase.auth.signOut()}>ออกจากระบบ</button>
+        </div>
+      </div>
+      <Tasks />
     </div>
   )
 }
