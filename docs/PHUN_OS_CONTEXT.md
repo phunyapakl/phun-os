@@ -50,7 +50,9 @@
 - [x] **Schema v1** — ตาราง `workspaces`, `places`, `tasks`, `plan_blocks`, `day_settings` (เปิด RLS ทุกตาราง)
 - [x] สร้าง login user, seed 4 workspaces และบ้านเช่า 19 หลัง (ใน places)
 - [x] **M1-1** — หน้า Login (Supabase Auth) ใช้งานได้บน Cloudflare
-- [ ] **M1-2 (ถัดไป):** รายการ Task (React)
+- [x] **M1-1** — หน้า Login (Supabase Auth) ใช้งานได้บน Cloudflare
+- [x] **M1-2** — รายการ Task: แสดงรายการ, เพิ่มงาน (ชื่อ + Workspace), ติ๊กเสร็จ/ยกเลิกติ๊ก (ไฟล์ `src/Tasks.jsx`, ต่อใน `src/App.jsx`) ทดสอบบน Cloudflare ผ่าน
+- [ ] **M1-3 (ถัดไป):** ยังไม่เลือก (ตัวเลือก: แก้/ลบงาน, กำหนดวัน, Workload planner)
 - [ ] Workload planner (วางแผนรายวัน/สัปดาห์)
 - [ ] Calendar sync
 - [ ] PWA
