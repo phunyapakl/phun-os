@@ -1,13 +1,37 @@
 import { useEffect, useState } from 'react'
 import { supabase } from './supabaseClient.js'
 
-const COLS = 'id, title, status, workspace_id, created_at'
+const COLS = 'id, title, status, workspace_id, created_at, due_date'
+
+// วันนี้ตามเวลาเครื่อง รูปแบบ YYYY-MM-DD (ไม่ใช้ UTC กันวันเพี้ยน)
+function todayStr() {
+  const n = new Date()
+  const p = (x) => String(x).padStart(2, '0')
+  return `${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`
+}
+
+// แสดงเป็น วัน/เดือน/ปี
+function formatDate(s) {
+  const [y, m, d] = s.split('-')
+  return `${d}/${m}/${y}`
+}
+
+// เรียงงาน: มีวันที่ก่อน (ใกล้ถึงมาก่อน) → ไม่มีวันที่ไว้ท้าย → เท่ากันให้งานใหม่ขึ้นก่อน
+function byDueDate(a, b) {
+  if (a.due_date && b.due_date && a.due_date !== b.due_date) {
+    return a.due_date < b.due_date ? -1 : 1
+  }
+  if (a.due_date && !b.due_date) return -1
+  if (!a.due_date && b.due_date) return 1
+  return b.created_at.localeCompare(a.created_at)
+}
 
 export default function Tasks() {
   const [workspaces, setWorkspaces] = useState([])
   const [tasks, setTasks] = useState([])
   const [title, setTitle] = useState('')
   const [workspaceId, setWorkspaceId] = useState('')
+  const [dueDate, setDueDate] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -46,7 +70,7 @@ export default function Tasks() {
     setError('')
     const { data, error } = await supabase
       .from('tasks')
-      .insert({ title: clean, workspace_id: workspaceId })
+      .insert({ title: clean, workspace_id: workspaceId, due_date: dueDate || null })
       .select(COLS)
       .single()
     setSaving(false)
@@ -56,6 +80,7 @@ export default function Tasks() {
     }
     setTasks([data, ...tasks])
     setTitle('')
+    setDueDate('')
   }
 
   async function toggleDone(task) {
@@ -107,13 +132,14 @@ export default function Tasks() {
     setTasks(tasks.filter((t) => t.id !== task.id))
   }
 
+  const today = todayStr()
   const nameOf = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
-  const open = tasks.filter((t) => t.status !== 'done')
+  const open = tasks.filter((t) => t.status !== 'done').sort(byDueDate)
   const done = tasks.filter((t) => t.status === 'done')
 
   if (loading) return <p>กำลังโหลด…</p>
 
-  const rowProps = { onToggle: toggleDone, onRename: renameTask, onDelete: deleteTask }
+  const rowProps = { today, onToggle: toggleDone, onRename: renameTask, onDelete: deleteTask }
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto' }}>
@@ -140,6 +166,14 @@ export default function Tasks() {
             </option>
           ))}
         </select>
+        <input
+          type="date"
+          value={dueDate}
+          onChange={(e) => setDueDate(e.target.value)}
+          title="วันที่กำหนดส่ง (ไม่บังคับ)"
+          aria-label="วันที่กำหนดส่ง (ไม่บังคับ)"
+          style={{ padding: 8 }}
+        />
         <button type="submit" disabled={saving || !title.trim()} style={{ padding: '8px 16px' }}>
           {saving ? 'กำลังเพิ่ม…' : 'เพิ่มงาน'}
         </button>
@@ -169,8 +203,9 @@ export default function Tasks() {
   )
 }
 
-function TaskRow({ task, workspace, onToggle, onRename, onDelete }) {
+function TaskRow({ task, workspace, today, onToggle, onRename, onDelete }) {
   const isDone = task.status === 'done'
+  const isOverdue = !isDone && !!task.due_date && task.due_date < today
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(task.title)
 
@@ -220,9 +255,27 @@ function TaskRow({ task, workspace, onToggle, onRename, onDelete }) {
         </>
       ) : (
         <>
-          <span style={{ flex: 1, textDecoration: isDone ? 'line-through' : 'none' }}>
+          <span
+            style={{
+              flex: 1,
+              textDecoration: isDone ? 'line-through' : 'none',
+              color: isOverdue ? 'crimson' : 'inherit',
+            }}
+          >
             {task.title}
           </span>
+          {task.due_date && (
+            <small
+              style={{
+                color: isOverdue ? 'crimson' : 'inherit',
+                fontWeight: isOverdue ? 'bold' : 'normal',
+                opacity: isOverdue ? 1 : 0.7,
+              }}
+            >
+              {isOverdue ? 'เลยกำหนด ' : 'ส่ง '}
+              {formatDate(task.due_date)}
+            </small>
+          )}
           <small style={{ opacity: 0.7 }}>{workspace}</small>
           <button onClick={() => setEditing(true)} title="แก้ชื่อ" aria-label="แก้ชื่อ">
             ✎
