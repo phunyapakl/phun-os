@@ -1,7 +1,5 @@
 import { useEffect, useState } from 'react'
-import * as client from './supabaseClient'
-
-const supabase = client.supabase ?? client.default
+import { supabase } from './supabaseClient.js'
 
 export default function Tasks() {
   const [workspaces, setWorkspaces] = useState([])
