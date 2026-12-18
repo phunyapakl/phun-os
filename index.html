@@ -885,6 +885,148 @@ function WeekView({ date, setDate, workspaces, tasks, openDay }) {
   )
 }
 
+// ---------- Inbox (M4-1) ----------
+function Inbox() {
+  const [workspaces, setWorkspaces] = useState([])
+  const [items, setItems] = useState([])
+  const [text, setText] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const [openId, setOpenId] = useState(null)
+  const [pickWs, setPickWs] = useState('')
+  const [pickDue, setPickDue] = useState('today')
+  const [customDate, setCustomDate] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    async function load() {
+      const [ws, ib] = await Promise.all([
+        supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
+        supabase.from('inbox').select('id, text, created_at').eq('status', 'new').order('created_at', { ascending: false }),
+      ])
+      if (ws.error || ib.error) setError((ws.error || ib.error).message)
+      else { setWorkspaces(ws.data); setItems(ib.data) }
+      setLoading(false)
+    }
+    load()
+  }, [])
+
+  async function addItem(e) {
+    e.preventDefault()
+    const clean = text.trim()
+    if (!clean) return
+    setSaving(true)
+    setError('')
+    setMsg('')
+    const { data, error } = await supabase.from('inbox').insert({ text: clean }).select('id, text, created_at').single()
+    setSaving(false)
+    if (error) { setError(error.message); return }
+    setItems([data, ...items])
+    setText('')
+  }
+
+  async function dismiss(item) {
+    setError('')
+    setMsg('')
+    const { error } = await supabase.from('inbox').update({ status: 'dismissed' }).eq('id', item.id)
+    if (error) { setError(error.message); return }
+    setItems(items.filter((i) => i.id !== item.id))
+    if (openId === item.id) setOpenId(null)
+  }
+
+  function openConvert(item) {
+    setOpenId(item.id)
+    setPickWs('')
+    setPickDue('today')
+    setCustomDate('')
+    setError('')
+    setMsg('')
+  }
+
+  async function convert(item) {
+    if (!pickWs) { setError('เลือก Workspace ก่อนสร้างงาน'); return }
+    const due = pickDue === 'today' ? todayStr() : pickDue === 'tomorrow' ? addDays(todayStr(), 1) : pickDue === 'custom' ? (customDate || null) : null
+    setBusy(true)
+    setError('')
+    const created = await supabase.from('tasks').insert({ title: item.text, workspace_id: pickWs, due_date: due }).select('id').single()
+    if (created.error) { setBusy(false); setError(created.error.message); return }
+    const marked = await supabase.from('inbox').update({ status: 'done' }).eq('id', item.id)
+    setBusy(false)
+    if (marked.error) {
+      setError('สร้างงานแล้ว แต่ยังเอารายการออกจาก Inbox ไม่ได้ (' + marked.error.message + ') กด "ทิ้ง" ที่รายการนี้เพื่อไม่ให้ซ้ำ')
+      return
+    }
+    setItems(items.filter((i) => i.id !== item.id))
+    setOpenId(null)
+    setMsg('สร้างงานใน ' + (workspaces.find((w) => w.id === pickWs)?.name ?? '') + ' แล้ว ดูได้ที่แท็บ "งาน"')
+  }
+
+  function when(s) {
+    const d = new Date(s)
+    return d.toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) + ' ' + d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })
+  }
+
+  if (loading) return <p className="sub">กำลังโหลด…</p>
+
+  return (
+    <div>
+      <div className="page-head">
+        <h2>Inbox</h2>
+        <span className="sub">รอจัด {items.length} รายการ</span>
+      </div>
+
+      <form className="card row" onSubmit={addItem}>
+        <input className="input grow" value={text} onChange={(e) => setText(e.target.value)} placeholder="จดไว้ก่อน ยังไม่ต้องเลือก Workspace" aria-label="จดด่วน" />
+        <button className="btn" type="submit" disabled={saving || !text.trim()}>{saving ? 'กำลังบันทึก…' : 'บันทึก'}</button>
+      </form>
+
+      {error && <div className="error">เกิดข้อผิดพลาด: {error}</div>}
+      {msg && <div className="note ok" style={{ marginTop: 0, marginBottom: 14 }}>{msg}</div>}
+
+      {items.length === 0 && <div className="empty">Inbox ว่างแล้ว พิมพ์ด้านบนเพื่อจดงานใหม่</div>}
+
+      <ul className="list">
+        {items.map((it) => (
+          <li key={it.id} className="item" style={{ flexWrap: 'wrap' }}>
+            <span className="title">{it.text}</span>
+            <span className="meta"><span className="chip due">{when(it.created_at)}</span></span>
+            {openId !== it.id && (
+              <>
+                <button className="btn soft" onClick={() => openConvert(it)}>แปลงเป็นงาน</button>
+                <button className="icon-btn danger" onClick={() => dismiss(it)} title="ทิ้ง" aria-label="ทิ้ง"><Icon name="trash" /></button>
+              </>
+            )}
+            {openId === it.id && (
+              <div style={{ flexBasis: '100%', borderTop: '1.5px dashed var(--line)', paddingTop: 12, marginTop: 4 }}>
+                <div className="sub" style={{ marginBottom: 6 }}>ของ Workspace ไหน</div>
+                <div className="filters" role="group" aria-label="เลือก Workspace">
+                  {workspaces.map((w) => (
+                    <button key={w.id} className="pill" aria-pressed={pickWs === w.id} onClick={() => setPickWs(w.id)}>{w.name}</button>
+                  ))}
+                </div>
+                <div className="sub" style={{ marginBottom: 6 }}>กำหนดวันไหน</div>
+                <div className="filters" role="group" aria-label="เลือกวันกำหนด">
+                  <button className="pill" aria-pressed={pickDue === 'today'} onClick={() => setPickDue('today')}>วันนี้</button>
+                  <button className="pill" aria-pressed={pickDue === 'tomorrow'} onClick={() => setPickDue('tomorrow')}>พรุ่งนี้</button>
+                  <button className="pill" aria-pressed={pickDue === 'none'} onClick={() => setPickDue('none')}>ไม่กำหนด</button>
+                  <input className="input" type="date" value={customDate} aria-label="เลือกวันที่เอง"
+                    onChange={(e) => { setCustomDate(e.target.value); setPickDue(e.target.value ? 'custom' : 'none') }} />
+                </div>
+                <div className="row">
+                  <button className="btn" onClick={() => convert(it)} disabled={busy}>{busy ? 'กำลังสร้าง…' : 'สร้างงาน'}</button>
+                  <button className="btn soft" onClick={() => setOpenId(null)} disabled={busy}>ยกเลิก</button>
+                </div>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 // ---------- App ----------
 function App() {
   const [session, setSession] = useState(null)
@@ -913,8 +1055,9 @@ function App() {
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'tasks'} onClick={() => setTab('tasks')}>งาน</button>
         <button role="tab" aria-selected={tab === 'planner'} onClick={() => setTab('planner')}>แผนงาน</button>
+        <button role="tab" aria-selected={tab === 'inbox'} onClick={() => setTab('inbox')}>Inbox</button>
       </div>
-      {tab === 'tasks' ? <Tasks /> : <Planner />}
+      {tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner /> : <Inbox />}
     </div>
   )
 }
