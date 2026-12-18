@@ -111,7 +111,29 @@ button,input,select{font:inherit;color:inherit}
 .login h1{text-align:center;font-size:28px}
 .login p{margin:0;text-align:center;color:var(--muted)}
 @media (prefers-reduced-motion: reduce){*{transition:none !important}}
-@media (max-width:480px){.item{flex-wrap:wrap}.item .meta{justify-content:flex-start;flex-basis:100%;padding-left:36px}}
+@media (max-width:480px){.item{flex-wrap:wrap}.item .icon-btn{order:2}.item .meta{order:3;justify-content:flex-start;flex-basis:100%;padding-left:36px}.datebar .input{order:5;flex:1 1 100%}.datebar .btn{order:6}}
+.tabs.sm{display:inline-flex;margin:0;padding:3px}
+.tabs.sm button{padding:5px 16px;font-size:14px}
+.datebar .label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.day{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:0;background:var(--surface);border-radius:16px;padding:12px 14px;box-shadow:var(--shadow);cursor:pointer;color:inherit}
+.day:hover{background:var(--surface-2)}
+.day.today{box-shadow:0 0 0 2px var(--accent),var(--shadow)}
+.day.rest{background:var(--surface-2)}
+.daydate{flex:none;width:44px;text-align:center;line-height:1.2}
+.daydate small{display:block;color:var(--muted);font-size:12px}
+.daydate b{font-family:'Prompt','Noto Sans Thai',sans-serif;font-size:20px;font-weight:600}
+.daybody{flex:1;min-width:0;display:block}
+.mini{display:block;height:8px;border-radius:999px;background:var(--surface-2);box-shadow:inset 0 0 0 1px var(--line);overflow:hidden;margin:4px 0 6px}
+.day.rest .mini{background:var(--surface)}
+.mini .fill{display:block;height:100%;border-radius:999px}
+.mini .fill.ok{background:var(--m-ok)} .mini .fill.warn{background:var(--m-warn)} .mini .fill.bad{background:var(--m-bad)}
+.daytext{display:block;font-size:13px;color:var(--muted)}
+.blks{display:flex;gap:4px;flex-wrap:wrap;margin-top:6px}
+.blks .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.chip.dn{text-decoration:line-through;opacity:.6}
+.caption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:14px}
+.caption .left{color:var(--muted)}
+.caption .right{font-weight:500}
 </style>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
@@ -402,11 +424,146 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
   )
 }
 
-// ---------- Planner (M2) ----------
+// ---------- Planner (M2 + M3) ----------
+function addDays(s, n) {
+  const [y, m, d] = s.split('-').map(Number)
+  const x = new Date(y, m - 1, d + n)
+  const p = (v) => String(v).padStart(2, '0')
+  return `${x.getFullYear()}-${p(x.getMonth() + 1)}-${p(x.getDate())}`
+}
+function mondayOf(s) {
+  const [y, m, d] = s.split('-').map(Number)
+  const dow = (new Date(y, m - 1, d).getDay() + 6) % 7
+  return addDays(s, -dow)
+}
+function localDate(s) {
+  const [y, m, d] = s.split('-').map(Number)
+  return new Date(y, m - 1, d)
+}
+function shortDate(s) {
+  return localDate(s).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })
+}
+function toneOf(planned, capacity, isRest) {
+  if (planned > capacity || (isRest && planned > 0)) return 'bad'
+  return planned > capacity * 0.8 ? 'warn' : 'ok'
+}
+
+// ----- ส่งออกปฏิทิน (.ics) -----
+function icsEscape(t) {
+  return String(t).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n')
+}
+function icsFold(line) {
+  const enc = new TextEncoder()
+  let out = '', cur = '', bytes = 0
+  for (const ch of line) {
+    const b = enc.encode(ch).length
+    if (bytes + b > 75) { out += cur + '\r\n'; cur = ' '; bytes = 1 }
+    cur += ch
+    bytes += b
+  }
+  return out + cur
+}
+function icsLocal(dt) {
+  const p = (v) => String(v).padStart(2, '0')
+  return `${dt.getFullYear()}${p(dt.getMonth() + 1)}${p(dt.getDate())}T${p(dt.getHours())}${p(dt.getMinutes())}00`
+}
+// งานของแต่ละวันเรียงต่อกันตั้งแต่ startTime (เวลาท้องถิ่น ไม่ผูกโซนเวลา)
+function buildIcs(blocks, tasks, workspaces, startTime) {
+  const [sh, sm] = startTime.split(':').map(Number)
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//PHUN OS//TH', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH']
+  const cursor = {}
+  for (const b of blocks) {
+    const t = tasks.find((x) => x.id === b.task_id)
+    const ws = t ? workspaces.find((w) => w.id === t.workspace_id)?.name ?? '' : ''
+    const [y, m, d] = b.plan_date.split('-').map(Number)
+    const startMin = cursor[b.plan_date] ?? sh * 60 + sm
+    const start = new Date(y, m - 1, d, 0, startMin)
+    const end = new Date(y, m - 1, d, 0, startMin + b.planned_minutes)
+    cursor[b.plan_date] = startMin + b.planned_minutes
+    const title = (t && t.status === 'done' ? '✓ ' : '') + (t ? t.title : 'งาน')
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${b.id}@phun-os`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART:${icsLocal(start)}`,
+      `DTEND:${icsLocal(end)}`,
+      `SUMMARY:${icsEscape(title)}`,
+      `DESCRIPTION:${icsEscape([ws, `${b.planned_minutes} นาที`, 'จาก PHUN OS'].filter(Boolean).join(' · '))}`,
+      'END:VEVENT'
+    )
+  }
+  lines.push('END:VCALENDAR')
+  return lines.map(icsFold).join('\r\n') + '\r\n'
+}
+function downloadText(filename, text) {
+  const blob = new Blob([text], { type: 'text/calendar;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// ----- ตัวหลัก: โหลดข้อมูลกลาง + สลับมุมมองวัน/สัปดาห์ -----
 function Planner() {
   const [date, setDate] = useState(todayStr())
+  const [view, setView] = useState('day')
   const [workspaces, setWorkspaces] = useState([])
   const [tasks, setTasks] = useState([])
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    async function load() {
+      const [ws, tk] = await Promise.all([
+        supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
+        supabase.from('tasks').select('id, title, workspace_id, due_date, status').neq('status', 'cancelled').order('created_at', { ascending: false }),
+      ])
+      if (ws.error || tk.error) { setError((ws.error || tk.error).message); return }
+      setWorkspaces(ws.data)
+      setTasks(tk.data)
+      setReady(true)
+    }
+    load()
+  }, [])
+
+  // ติ๊กเสร็จ/ยกเลิกจากหน้าแผน = เปลี่ยนสถานะงานจริง (เชื่อมกับหน้า "งาน")
+  async function toggleTask(task) {
+    setError('')
+    const isDone = task.status === 'done'
+    const { error } = await supabase
+      .from('tasks')
+      .update({ status: isDone ? 'todo' : 'done', completed_at: isDone ? null : new Date().toISOString() })
+      .eq('id', task.id)
+    if (error) { setError(error.message); return }
+    setTasks(tasks.map((t) => (t.id === task.id ? { ...t, status: isDone ? 'todo' : 'done' } : t)))
+  }
+
+  function openDay(d) { setDate(d); setView('day') }
+
+  const shared = { date, setDate, workspaces, tasks, onToggleTask: toggleTask, openDay }
+
+  return (
+    <div>
+      <div className="page-head">
+        <h2>แผนงาน</h2>
+        <div className="tabs sm" role="tablist" aria-label="มุมมอง">
+          <button role="tab" aria-selected={view === 'day'} onClick={() => setView('day')}>วัน</button>
+          <button role="tab" aria-selected={view === 'week'} onClick={() => setView('week')}>สัปดาห์</button>
+        </div>
+      </div>
+      {error && <div className="error">เกิดข้อผิดพลาด: {error}</div>}
+      {!ready ? (error ? null : <p className="sub">กำลังโหลด…</p>) : view === 'day' ? <DayView {...shared} /> : <WeekView {...shared} />}
+    </div>
+  )
+}
+
+// ----- มุมมองรายวัน -----
+function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
   const [blocks, setBlocks] = useState([])
   const [capacity, setCapacity] = useState(DEFAULT_CAPACITY)
   const [capacityDraft, setCapacityDraft] = useState(String(DEFAULT_CAPACITY / 60))
@@ -416,19 +573,6 @@ function Planner() {
   const [pickMinutes, setPickMinutes] = useState('60')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
-
-  useEffect(() => {
-    async function loadStatic() {
-      const [ws, tk] = await Promise.all([
-        supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
-        supabase.from('tasks').select('id, title, workspace_id, due_date, status').in('status', ['todo', 'doing', 'waiting']).order('created_at', { ascending: false }),
-      ])
-      if (ws.error || tk.error) { setError((ws.error || tk.error).message); return }
-      setWorkspaces(ws.data)
-      setTasks(tk.data)
-    }
-    loadStatic()
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -502,34 +646,25 @@ function Planner() {
     if (error) { setError(error.message); return }
     setBlocks(blocks.filter((b) => b.id !== block.id))
   }
-  function shiftDay(delta) {
-    const [y, m, d] = date.split('-').map(Number)
-    const n = new Date(y, m - 1, d + delta)
-    const p = (x) => String(x).padStart(2, '0')
-    setDate(`${n.getFullYear()}-${p(n.getMonth() + 1)}-${p(n.getDate())}`)
-  }
 
   const taskOf = (id) => tasks.find((t) => t.id === id)
   const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
+  const openTasks = tasks.filter((t) => t.status !== 'done')
   const planned = blocks.reduce((s, b) => s + b.planned_minutes, 0)
+  const doneMin = blocks.reduce((s, b) => s + (taskOf(b.task_id)?.status === 'done' ? b.planned_minutes : 0), 0)
   const over = planned > capacity
   const pct = capacity > 0 ? Math.min(100, Math.round((planned / capacity) * 100)) : planned > 0 ? 100 : 0
-  const tone = over || (isRest && planned > 0) ? 'bad' : planned > capacity * 0.8 ? 'warn' : 'ok'
+  const tone = toneOf(planned, capacity, isRest)
   const isToday = date === todayStr()
 
   return (
     <div>
-      <div className="page-head">
-        <h2>แผนรายวัน</h2>
-        {isToday && <span className="chip c1">วันนี้</span>}
-      </div>
-
       <div className="card">
         <div className="datebar">
-          <button className="icon-btn" onClick={() => shiftDay(-1)} aria-label="วันก่อนหน้า"><Icon name="prev" /></button>
-          <div className="label"><strong>{thaiDate(date)}</strong></div>
+          <button className="icon-btn" onClick={() => setDate(addDays(date, -1))} aria-label="วันก่อนหน้า"><Icon name="prev" /></button>
+          <div className="label"><strong>{thaiDate(date)}</strong>{isToday && <span className="chip c1">วันนี้</span>}</div>
           <input className="input" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} aria-label="วันที่วางแผน" />
-          <button className="icon-btn" onClick={() => shiftDay(1)} aria-label="วันถัดไป"><Icon name="next" /></button>
+          <button className="icon-btn" onClick={() => setDate(addDays(date, 1))} aria-label="วันถัดไป"><Icon name="next" /></button>
           {!isToday && <button className="btn soft" onClick={() => setDate(todayStr())}>วันนี้</button>}
         </div>
 
@@ -559,7 +694,7 @@ function Planner() {
                 <div className={'fill ' + tone} style={{ width: pct + '%' }} />
               </div>
               <div className="caption">
-                <span className="left">วางแผนแล้ว {fmt(planned)} จาก {fmt(capacity)}</span>
+                <span className="left">วางแผนแล้ว {fmt(planned)} จาก {fmt(capacity)}{doneMin > 0 && ` · เสร็จแล้ว ${fmt(doneMin)}`}</span>
                 <span className={'right ' + tone}>{over ? `เกินมา ${fmt(planned - capacity)}` : `เหลือ ${fmt(capacity - planned)}`}</span>
               </div>
             </div>
@@ -578,7 +713,7 @@ function Planner() {
           <form className="card row" onSubmit={addBlock}>
             <select className="input grow" value={pickTask} onChange={(e) => setPickTask(e.target.value)} aria-label="เลือกงาน">
               <option value="">เลือกงานมาวางในวันนี้</option>
-              {tasks.map((t) => (<option key={t.id} value={t.id}>{t.title} ({wsName(t.workspace_id)})</option>))}
+              {openTasks.map((t) => (<option key={t.id} value={t.id}>{t.title} ({wsName(t.workspace_id)})</option>))}
             </select>
             <input className="input mins" type="number" min="5" step="5" value={pickMinutes} onChange={(e) => setPickMinutes(e.target.value)} aria-label="นาที" title="นาที" />
             <span className="sub">นาที</span>
@@ -589,9 +724,15 @@ function Planner() {
           <ul className="list">
             {blocks.map((b) => {
               const t = taskOf(b.task_id)
+              const isDone = t?.status === 'done'
               return (
-                <li key={b.id} className="item">
-                  <span className="title">{t ? t.title : '(งานนี้เสร็จหรือถูกลบแล้ว)'}</span>
+                <li key={b.id} className={'item' + (isDone ? ' done' : '')}>
+                  {t ? (
+                    <input className="check" type="checkbox" checked={isDone} onChange={() => onToggleTask(t)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
+                  ) : (
+                    <span style={{ width: 24, flex: 'none' }} />
+                  )}
+                  <span className="title">{t ? t.title : '(งานนี้ถูกลบแล้ว)'}</span>
                   <span className="meta">
                     {t && <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>}
                     <span className="chip due">{fmt(b.planned_minutes)}</span>
@@ -601,6 +742,143 @@ function Planner() {
               )
             })}
           </ul>
+        </>
+      )}
+    </div>
+  )
+}
+
+// ----- มุมมองรายสัปดาห์ (จันทร์–อาทิตย์) -----
+function WeekView({ date, setDate, workspaces, tasks, openDay }) {
+  const start = mondayOf(date)
+  const end = addDays(start, 6)
+  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i))
+  const [blocks, setBlocks] = useState([])
+  const [settings, setSettings] = useState({})
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [startTime, setStartTime] = useState('09:00')
+  const [icsText, setIcsText] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    async function load() {
+      setLoading(true)
+      setError('')
+      setIcsText('')
+      const [st, bl] = await Promise.all([
+        supabase.from('day_settings').select('plan_date, capacity_minutes, is_rest_day').gte('plan_date', start).lte('plan_date', end),
+        supabase.from('plan_blocks').select('id, task_id, plan_date, planned_minutes').gte('plan_date', start).lte('plan_date', end).order('created_at'),
+      ])
+      if (cancelled) return
+      if (st.error || bl.error) { setError((st.error || bl.error).message); setLoading(false); return }
+      const map = {}
+      st.data.forEach((r) => { map[r.plan_date] = { cap: r.capacity_minutes, rest: r.is_rest_day } })
+      setSettings(map)
+      setBlocks(bl.data)
+      setLoading(false)
+    }
+    load()
+    return () => { cancelled = true }
+  }, [start])
+
+  const taskOf = (id) => tasks.find((t) => t.id === id)
+  const rows = days.map((d) => {
+    const s = settings[d] || { cap: DEFAULT_CAPACITY, rest: false }
+    const list = blocks.filter((b) => b.plan_date === d)
+    const planned = list.reduce((sum, b) => sum + b.planned_minutes, 0)
+    return { d, list, planned, cap: s.cap, rest: s.rest }
+  })
+  const totalPlanned = rows.reduce((s, r) => s + r.planned, 0)
+  const totalCap = rows.reduce((s, r) => s + (r.rest ? 0 : r.cap), 0)
+  const restCount = rows.filter((r) => r.rest).length
+  const today = todayStr()
+  const sameWeek = mondayOf(today) === start
+
+  function exportIcs() {
+    const text = buildIcs(blocks, tasks, workspaces, startTime)
+    if (DEMO) { setIcsText(text); return }
+    downloadText(`phun-os-${start}.ics`, text)
+  }
+
+  return (
+    <div>
+      <div className="card">
+        <div className="datebar">
+          <button className="icon-btn" onClick={() => setDate(addDays(date, -7))} aria-label="สัปดาห์ก่อนหน้า"><Icon name="prev" /></button>
+          <div className="label">
+            <strong>{shortDate(start)} – {shortDate(end)}</strong>
+            {sameWeek && <span className="chip c1">สัปดาห์นี้</span>}
+          </div>
+          <button className="icon-btn" onClick={() => setDate(addDays(date, 7))} aria-label="สัปดาห์ถัดไป"><Icon name="next" /></button>
+          {!sameWeek && <button className="btn soft" onClick={() => setDate(today)}>สัปดาห์นี้</button>}
+        </div>
+        {error && <div className="error" style={{ marginTop: 12, marginBottom: 0 }}>เกิดข้อผิดพลาด: {error}</div>}
+        {!loading && (
+          <div className="caption" style={{ marginTop: 12 }}>
+            <span className="left">รวมทั้งสัปดาห์ วางแผน {fmt(totalPlanned)} จากความจุ {fmt(totalCap)}</span>
+            <span className="right">{restCount > 0 ? `วันพัก ${restCount} วัน` : 'ยังไม่ได้ตั้งวันพัก'}</span>
+          </div>
+        )}
+      </div>
+
+      {loading ? (
+        <p className="sub">กำลังโหลด…</p>
+      ) : (
+        <>
+          <ul className="list">
+            {rows.map((r) => {
+              const pct = r.cap > 0 ? Math.min(100, Math.round((r.planned / r.cap) * 100)) : r.planned > 0 ? 100 : 0
+              const tone = toneOf(r.planned, r.cap, r.rest)
+              const shown = r.list.slice(0, 3)
+              return (
+                <li key={r.d}>
+                  <button className={'day' + (r.d === today ? ' today' : '') + (r.rest ? ' rest' : '')} onClick={() => openDay(r.d)} aria-label={`เปิดแผนวัน ${thaiDate(r.d)}`}>
+                    <span className="daydate">
+                      <small>{localDate(r.d).toLocaleDateString('th-TH', { weekday: 'short' })}</small>
+                      <b>{localDate(r.d).getDate()}</b>
+                    </span>
+                    <span className="daybody">
+                      <span className="mini"><span className={'fill ' + tone} style={{ width: pct + '%' }} /></span>
+                      <span className="daytext">
+                        {r.rest ? 'วันพัก' : `${fmt(r.planned)} / ${fmt(r.cap)}`}
+                        {r.rest && r.planned > 0 && ` · มีงานวางอยู่ ${fmt(r.planned)}`}
+                      </span>
+                      {r.list.length > 0 && (
+                        <span className="blks">
+                          {shown.map((b) => {
+                            const t = taskOf(b.task_id)
+                            return (
+                              <span key={b.id} className={'chip ' + (t ? wsClass(workspaces, t.workspace_id) : 'c4') + (t?.status === 'done' ? ' dn' : '')}>
+                                {t ? t.title : '(งานถูกลบ)'}
+                              </span>
+                            )
+                          })}
+                          {r.list.length > 3 && <span className="chip due">+{r.list.length - 3}</span>}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+
+          <div className="card" style={{ marginTop: 16 }}>
+            <h3 style={{ fontSize: 16, marginBottom: 8 }}>ส่งออกลงปฏิทิน</h3>
+            <div className="row">
+              <label className="row" style={{ gap: 8 }}>
+                <span>เริ่มงานเวลา</span>
+                <input className="input" type="time" value={startTime} onChange={(e) => e.target.value && setStartTime(e.target.value)} />
+              </label>
+              <button className="btn" onClick={exportIcs} disabled={blocks.length === 0}>{DEMO ? 'ดูตัวอย่างไฟล์ .ics' : 'ดาวน์โหลดไฟล์ .ics'}</button>
+            </div>
+            <p className="sub" style={{ margin: '10px 0 0' }}>
+              งานของแต่ละวันจะเรียงต่อกันตั้งแต่เวลาที่เลือก เปิดไฟล์บน iPhone แล้วกด "เพิ่มทั้งหมด" ส่งออกซ้ำได้ งานเดิมจะถูกอัปเดต ไม่ซ้ำ
+              {DEMO && ' (ในโหมดตัวอย่างดาวน์โหลดไม่ได้ จึงแสดงเนื้อหาไฟล์ให้ดูแทน)'}
+            </p>
+            {icsText && <textarea className="input" readOnly rows={10} value={icsText} style={{ width: '100%', marginTop: 10, fontFamily: 'monospace', fontSize: 12 }} />}
+          </div>
         </>
       )}
     </div>
@@ -634,7 +912,7 @@ function App() {
       </div>
       <div className="tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'tasks'} onClick={() => setTab('tasks')}>งาน</button>
-        <button role="tab" aria-selected={tab === 'planner'} onClick={() => setTab('planner')}>แผนรายวัน</button>
+        <button role="tab" aria-selected={tab === 'planner'} onClick={() => setTab('planner')}>แผนงาน</button>
       </div>
       {tab === 'tasks' ? <Tasks /> : <Planner />}
     </div>
