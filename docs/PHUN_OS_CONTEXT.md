@@ -1,10 +1,9 @@
-[PHUN_OS_CONTEXT.md](https://github.com/user-attachments/files/36480956/PHUN_OS_CONTEXT.md)
 # PHUN OS — Project Context
 
 > ไฟล์นี้คือ "ความจริงล่าสุด" ของโปรเจกต์ ใช้เป็น Project Knowledge และเก็บไว้ใน repo (`/docs/PHUN_OS_CONTEXT.md`)
 > อัปเดตทุกครั้งที่จบ Milestone หรือมีการตัดสินใจสำคัญ
 
-อัปเดตล่าสุด: 17 ธ.ค. 2026
+อัปเดตล่าสุด: 18 ธ.ค. 2026
 
 ---
 
@@ -29,35 +28,43 @@
 
 ## 3. Tech Stack (ตัดสินใจแล้ว)
 
-- **Frontend:** React + Vite (static build)
+- **Frontend:** ไฟล์เดียว `index.html` ที่ root ของ repo (React 18 + Babel standalone + supabase-js โหลดจาก CDN แบบ pin เวอร์ชัน) ไม่ต้อง build ในเครื่อง
+  - ใช้ Supabase publishable key ฝังในไฟล์ (เปิดเผยได้ ความปลอดภัยอยู่ที่ RLS) **ห้ามใส่ service role key / password**
+  - โฟลเดอร์ `src/` และ Vite เดิมไม่ได้ใช้แล้ว แต่ยังไม่ลบ (เก็บไว้เผื่อย้อนกลับ) การ build เดิมของ Cloudflare ยังผ่านและส่ง `index.html` ออกไปเหมือนเดิม จึงไม่ต้องแก้การตั้งค่า Cloudflare
 - **Backend/DB:** Supabase (Postgres, Auth, Storage, Edge Functions) — free tier
 - **Hosting:** Cloudflare (Workers static assets)
-- **แผนต่อไป:** PWA, Google Calendar API → Apple Calendar บน iPhone, PDF จาก template ในโค้ด
+- **ดีไซน์:** โทนพาสเทล (ม่วงลาเวนเดอร์ + chip สีประจำ Workspace) รองรับมือถือและโทนมืด ฟอนต์ Prompt + Noto Sans Thai
+- **แผนต่อไป:** PWA, ซิงก์ปฏิทินอัตโนมัติ (ตอนนี้มีแค่ส่งออกไฟล์ .ics), PDF จาก template ในโค้ด
 - **ยังไม่ใช้:** AI API (ไว้ทีหลัง)
 - **งบ:** 0 บาท/เดือน ใช้ free tier ก่อน
 
 ## 4. บัญชีและโครงสร้างพื้นฐาน
 
 - PHUN OS ใช้ **อีเมลและบัญชีแยกของตัวเอง** (Claude / Supabase / GitHub / Cloudflare) ไม่ปนกับโปรเจกต์บริษัทอื่น
-- GitHub repo: `phunyapakl/phun-os` (ตอนนี้ **public ชั่วคราว** → ตั้งเป็น private เมื่อ setup เสร็จ)
-- Supabase project: `phun-os` (region Singapore)
+- GitHub repo: `phunyapakl/phun-os` (ตอนนี้ **public ชั่วคราว** → ตั้งเป็น private หลังทดสอบ M3 ผ่าน; เคยตั้ง private แล้วเปิดกลับเพื่อให้ Claude อ่านโค้ด)
+- Supabase project: `phun-os` (id `arqarvrclrzarupbardk`, region Singapore)
 - Deploy: `phun-os.phunyapa-kl.workers.dev`
+- Claude ในแชท **เขียนลง GitHub ไม่ได้** (connector ได้ 403) → วิธีอัปเดต: ดาวน์โหลด `index.html` จากแชท แล้วเปิด repo บน GitHub → Add file → Upload files ทับไฟล์เดิม → Commit → รอ Cloudflare deploy 1–2 นาที
 - ⚠️ ระวัง Supabase plugin ใน Claude อาจชี้ไปบัญชีของบริษัทอื่น — ตรวจ project ทุกครั้งก่อนรัน SQL/migration
 
 ## 5. สถานะ Milestone
 
 - [x] **M0** — สร้างบัญชี/repo/Supabase, deploy Hello World บน Cloudflare
-- [x] **Schema v1** — ตาราง `workspaces`, `places`, `tasks`, `plan_blocks`, `day_settings` (เปิด RLS ทุกตาราง)
+- [x] **Schema v1** — ตาราง `workspaces`, `places`, `tasks`, `plan_blocks`, `day_settings` (เปิด RLS ทุกตาราง; plan_blocks และ day_settings มี policy "owner only" ครอบคลุมทุกคำสั่ง)
 - [x] สร้าง login user, seed 4 workspaces และบ้านเช่า 19 หลัง (ใน places)
-- [x] **M1-1** — หน้า Login (Supabase Auth) ใช้งานได้บน Cloudflare
-- [x] **M1-2** — รายการ Task: แสดงรายการ, เพิ่มงาน (ชื่อ + Workspace), ติ๊กเสร็จ/ยกเลิกติ๊ก (`src/Tasks.jsx`, ต่อใน `src/App.jsx`)
-- [x] **M1-3** — แก้ชื่องาน (✎) และลบงาน (🗑 พร้อมยืนยัน) ใน `src/Tasks.jsx`; "ลบ" = soft delete (status = `cancelled`) ไม่มีการแก้ schema ทดสอบบน Cloudflare ผ่าน
-- [x] **M1-4 (ถัดไป):** ยังไม่เลือก (ตัวเลือก: กำหนดวัน due date, Workload planner)
-- [x] **M1-5** — ใน `src/Tasks.jsx`: แก้วันที่กำหนดส่งของงานที่มีอยู่ได้ในโหมดแก้ไข (✎ แก้ชื่อ+วันที่พร้อมกัน, ลบวันที่ได้) และเพิ่มตัวกรองรายการงานตาม Workspace (รีเซ็ตเป็น "ทุก Workspace" เมื่อ refresh) ไม่แก้ schema ทดสอบบน Cloudflare ผ่าน
-- [x] **M1-6** — ใน `src/Tasks.jsx`: ย้ายงานไป Workspace อื่นได้ในโหมดแก้ไข (✎ แก้ชื่อ+วันที่+Workspace พร้อมกัน) และตั้ง GitHub repo เป็น private แล้ว (deploy บน Cloudflare ยังทำงานปกติ) ไม่แก้ schema ทดสอบผ่าน
-- [ ] **M2 (ถัดไป):** Workload planner เริ่มเป็นขั้นย่อย (เช่น day_settings ก่อน แล้วค่อย plan_blocks)
-- [ ] Workload planner (วางแผนรายวัน/สัปดาห์)
-- [ ] Calendar sync
+- [x] **M1-1** — หน้า Login (Supabase Auth)
+- [x] **M1-2** — รายการ Task: แสดง, เพิ่ม (ชื่อ + Workspace), ติ๊กเสร็จ/ยกเลิกติ๊ก
+- [x] **M1-3** — แก้ชื่องาน และลบงาน ("ลบ" = soft delete, status = `cancelled`)
+- [x] **M1-4** — กำหนดวัน due date ตอนเพิ่มงาน, แสดงในรายการ, เรียงตามวันใกล้สุด, เลยกำหนดแสดงสีแดง
+- [x] **M1-5** — แก้วันที่กำหนดส่งของงานเดิม และกรองรายการตาม Workspace
+- [x] **M1-6** — ย้ายงานไป Workspace อื่นในโหมดแก้ไข
+- [x] **M2** — แผนรายวัน: เลือกวัน, ตั้งความจุเวลา (ชม.) และวันพักผ่าน `day_settings`, วางงานลงวันพร้อมนาทีผ่าน `plan_blocks`, แถบความจุเตือนเมื่อเกิน/วางงานในวันพัก ไม่แก้ schema ทดสอบบนเว็บจริงผ่านแล้ว
+- [x] **ย้ายมา `index.html` ไฟล์เดียว + ดีไซน์พาสเทล** — deploy แล้ว ใช้งานได้
+- [ ] **M3 (เขียนโค้ดแล้ว รอทดสอบบนเว็บจริง)** ไม่แก้ schema:
+  - มุมมองรายสัปดาห์ (จันทร์–อาทิตย์) ในแท็บ "แผนงาน" สลับ วัน/สัปดาห์ได้ แต่ละวันแสดงแถบเวลา งานที่วางไว้ และวันพัก กดวันแล้วเข้าหน้าแผนของวันนั้น
+  - เชื่อมสถานะงานเสร็จกับแผน: ติ๊กเสร็จจากหน้าแผนได้ (เปลี่ยนสถานะงานจริง) งานเสร็จขีดฆ่าในแผน แถบสรุปแสดง "เสร็จแล้ว X" ตัวเลือกวางงานแสดงเฉพาะงานที่ยังไม่เสร็จ
+  - ส่งออกสัปดาห์เป็นไฟล์ `.ics` (เลือกเวลาเริ่ม งานของแต่ละวันเรียงต่อกันตามนาทีที่วางไว้ ใช้ UID ต่อบล็อก ส่งออกซ้ำแล้วอัปเดตไม่ซ้ำ) สำหรับเปิดบน iPhone แล้ว "เพิ่มทั้งหมด" — ยังไม่ได้ทดสอบบน iPhone จริง
+- [ ] **M4 (ยังไม่เลือก):** ตัวเลือก — ซิงก์ปฏิทินอัตโนมัติ (ต้องตั้ง Google Cloud/OAuth/Edge Function หรือทำเป็น ICS subscription feed; ตอนนี้ `plan_blocks` ยังไม่มีเวลาเริ่ม), PWA, เริ่มเฟส Petty Cash
 - [ ] PWA
 
 ### นอกขอบเขต v1 (ทำทีหลัง)
@@ -80,7 +87,7 @@
 
 ## 7. หลักการออกแบบ
 
-1. **เล็กก่อน** — แตก Milestone เล็ก ๆ ให้จบได้ในโควตา Claude Free
+1. **เล็กก่อน** — แตก Milestone เล็ก ๆ ให้จบได้ในโควตา Claude Free (ผู้ใช้เลือกทำ M2 และ M3 แบบรวมก้อนได้ แต่ให้ Claude จำกัดขอบเขตและบอกความเสี่ยงก่อน)
 2. **ข้อมูลแยกตาม Workspace** — แยกต่อธุรกิจ/สถานที่ได้ชัดเจน
 3. **RLS ทุกตาราง** — ไม่มีข้อยกเว้น
 4. **ไม่ over-engineer** — ผู้ใช้คนเดียว ไม่ต้องมี feature ระดับองค์กร
@@ -89,11 +96,18 @@
 ## 8. วิธีทำงานร่วมกัน
 
 - ผู้ใช้เขียนโค้ดเองไม่ได้ แต่ทำตามขั้นตอนได้ → ต้องบอกว่า **คลิกอะไร / ควรเห็นอะไร / ถ้าเห็นอย่างอื่นให้ทำอย่างไร**
-- SQL: อธิบายเป็นภาษาคนก่อนรัน แล้ววางใน Supabase SQL Editor
-- **ห้ามวาง secret/key ในแชท** (service role key, password, token) — ใช้ environment variable
+- ผู้ใช้ชอบ **เห็น artifact ตัวอย่างก่อน** (ข้อมูลจำลอง ข้ามหน้า Login) แล้วค่อยทำไฟล์จริง และคุ้นกับแนวทาง "แก้ไฟล์ index ไฟล์เดียว" แบบ Vercel
+- SQL: อธิบายเป็นภาษาคนก่อนรัน แล้ววางใน Supabase SQL Editor (หรือให้ Claude รันผ่าน Supabase plugin หลังตรวจ project ว่าเป็น phun-os)
+- **ห้ามวาง secret/key ในแชท** (service role key, password, token) — publishable key ที่ฝังใน index.html เปิดเผยได้
 - ขอรีวิวตรง ๆ เรื่อง over-engineering, ค่าใช้จ่าย, สถาปัตยกรรม ก่อนเริ่มเขียนโค้ดใหญ่
 
-## 9. Decision Log
+## 9. ข้อจำกัดที่รู้แล้ว
+
+- งานที่ถูกลบ (cancelled) แต่ยังมีบล็อกในแผน จะแสดงเป็น "(งานนี้ถูกลบแล้ว)" และกด ✕ เอาออกได้
+- `plan_blocks` ไม่มีเวลาเริ่ม การส่งออก .ics จึงเรียงงานต่อกันจากเวลาเริ่มที่เลือก (ยังไม่ผูกกับเวลาจริง)
+- `index.html` แปลงโค้ดในเบราว์เซอร์ทุกครั้งที่เปิด โหลดครั้งแรกช้ากว่าแบบ build เล็กน้อย ถ้าไฟล์ยาวจนแก้ยากค่อยพิจารณาแยกส่วน
+
+## 10. Decision Log
 
 | วันที่ | การตัดสินใจ | เหตุผล |
 |---|---|---|
@@ -101,6 +115,10 @@
 | ธ.ค. 2026 | Schema v1 = tasks + planner เท่านั้น | เริ่มเล็ก ลดความเสี่ยง |
 | ธ.ค. 2026 | ไม่ใช้ AI API ในช่วงแรก | คุมค่าใช้จ่ายให้เป็น 0 |
 | ธ.ค. 2026 | Login แบบอีเมล+รหัสผ่าน ไม่เปิดสมัครเอง | ผู้ใช้คนเดียว สร้าง user ใน Supabase เอง |
-| ธ.ค. 2026 | M1-2 ใช้ฟิลด์ title + workspace_id + status เท่านั้น งานเสร็จ = status 'done' | ทำเล็ก ไม่ต้องแก้ schema; ฟิลด์อื่นของ tasks เก็บไว้ใช้ใน Milestone หลัง |
-| ธ.ค. 2026 | "ลบงาน" ใช้ soft delete (status = cancelled) แทนลบจริง | ไม่ต้องเพิ่ม RLS policy ลบ ลดความเสี่ยงข้อมูลหาย กู้คืนได้ |
-| ธ.ค. 2026 | M1-6 ทำย้าย Workspace + ตั้ง repo เป็น private | หน้า Task ใช้งานได้ครบแล้ว ไม่จำเป็นต้องเปิดโค้ดสาธารณะ; การย้าย Workspace แก้ในโหมดแก้ไขเดิม ไม่เพิ่มหน้าใหม่ |
+| ธ.ค. 2026 | M1-2 ใช้ฟิลด์ title + workspace_id + status เท่านั้น งานเสร็จ = status 'done' | ทำเล็ก ไม่ต้องแก้ schema |
+| ธ.ค. 2026 | "ลบงาน" ใช้ soft delete (status = cancelled) แทนลบจริง | ไม่ต้องเพิ่ม RLS policy ลบ กู้คืนได้ |
+| ธ.ค. 2026 | M1-6 ทำย้าย Workspace + ตั้ง repo เป็น private | หน้า Task ใช้งานได้ครบ ไม่จำเป็นต้องเปิดโค้ดสาธารณะ |
+| ธ.ค. 2026 | M2 ทำ planner เป็น Milestone เดียว (ไม่แยกขั้นย่อย) จำกัดแค่มุมมองรายวัน | ผู้ใช้ต้องการจบในรอบเดียว; schema เดิมรองรับอยู่แล้ว |
+| ธ.ค. 2026 | ย้ายจาก React+Vite หลายไฟล์ มาเป็น `index.html` ไฟล์เดียว (CDN) | ขั้นตอนเดิมช้า ผู้ใช้คุ้นกับการแก้ไฟล์ index ไฟล์เดียว; ไม่ต้องแก้ Cloudflare |
+| ธ.ค. 2026 | ปรับดีไซน์เป็นโทนพาสเทล ทำ artifact ตัวอย่างก่อนไฟล์จริง | ให้ดูน่าใช้ และผู้ใช้ถนัดดูผลก่อน |
+| ธ.ค. 2026 | M3 ทำรวม 3 อย่าง (มุมมองสัปดาห์ + เชื่อมสถานะงานกับแผน + ปฏิทิน) แต่ปฏิทินทำแบบส่งออก .ics ก่อน ไม่ทำซิงก์ Google Calendar สด | ซิงก์สดต้องตั้ง OAuth/Google Cloud/Edge Function เสี่ยงและซับซ้อน; .ics ไม่ต้องแก้ schema ไม่เสียเงิน |
