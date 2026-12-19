@@ -30,7 +30,7 @@
 
 - **Frontend:** ไฟล์เดียว `index.html` ที่ root ของ repo (React 18 + Babel standalone + supabase-js โหลดจาก CDN แบบ pin เวอร์ชัน) ไม่ต้อง build ในเครื่อง
   - ใช้ Supabase publishable key ฝังในไฟล์ (เปิดเผยได้ ความปลอดภัยอยู่ที่ RLS) **ห้ามใส่ service role key / password**
-  - โฟลเดอร์ `src/` และ Vite เดิมไม่ได้ใช้แล้ว แต่ยังไม่ลบ (เก็บไว้เผื่อย้อนกลับ) การ build เดิมของ Cloudflare ยังผ่านและส่ง `index.html` ออกไปเหมือนเดิม จึงไม่ต้องแก้การตั้งค่า Cloudflare
+  - ไฟล์เว็บอยู่ที่ public/index.html (โฟลเดอร์ public/ เป็นที่เดียวที่ถูกเผยแพร่) ไม่มีขั้นตอน build/install src/, vite.config.js ยังเก็บไว้เผื่อย้อนกลับ ส่วน package.json เดิมย้ายไป legacy/package.json ไฟล์เหล่านี้และ docs/ ไม่ถูกเผยแพร่
 - **Backend/DB:** Supabase (Postgres, Auth, Storage, Edge Functions) — free tier
 - **Hosting:** Cloudflare (Workers static assets)
 - **ดีไซน์:** โทนพาสเทล (ม่วงลาเวนเดอร์ + chip สีประจำ Workspace) รองรับมือถือและโทนมืด ฟอนต์ Prompt + Noto Sans Thai
@@ -44,7 +44,7 @@
 - GitHub repo: `phunyapakl/phun-os` (ตอนนี้ **public ชั่วคราว** → ตั้งเป็น private หลังทดสอบ M3 ผ่าน; เคยตั้ง private แล้วเปิดกลับเพื่อให้ Claude อ่านโค้ด)
 - Supabase project: `phun-os` (id `arqarvrclrzarupbardk`, region Singapore)
 - Deploy: `phun-os.phunyapa-kl.workers.dev`
-- Claude ในแชท **เขียนลง GitHub ไม่ได้** (connector ได้ 403) → วิธีอัปเดต: ดาวน์โหลด `index.html` จากแชท แล้วเปิด repo บน GitHub → Add file → Upload files ทับไฟล์เดิม → Commit → รอ Cloudflare deploy 1–2 นาที
+- Claude เขียนลง GitHub ได้ตอนนี้ (connector ใช้งานได้แล้ว) หรืออัปเดตเอง: เข้าโฟลเดอร์ public/ → Add file → Upload files ทับ index.html → Commit → รอ Cloudflare deploy ราว 30 วินาที Cloudflare: Build command ว่าง, Deploy command npx wrangler deploy, wrangler.jsonc ชี้ ./public
 - ⚠️ ระวัง Supabase plugin ใน Claude อาจชี้ไปบัญชีของบริษัทอื่น — ตรวจ project ทุกครั้งก่อนรัน SQL/migration
 
 ## 5. สถานะ Milestone
@@ -60,11 +60,12 @@
 - [x] **M1-6** — ย้ายงานไป Workspace อื่นในโหมดแก้ไข
 - [x] **M2** — แผนรายวัน: เลือกวัน, ตั้งความจุเวลา (ชม.) และวันพักผ่าน `day_settings`, วางงานลงวันพร้อมนาทีผ่าน `plan_blocks`, แถบความจุเตือนเมื่อเกิน/วางงานในวันพัก ไม่แก้ schema ทดสอบบนเว็บจริงผ่านแล้ว
 - [x] **ย้ายมา `index.html` ไฟล์เดียว + ดีไซน์พาสเทล** — deploy แล้ว ใช้งานได้
-- [ ] **M3 (เขียนโค้ดแล้ว รอทดสอบบนเว็บจริง)** ไม่แก้ schema:
+- [x] **M3 (เขียนโค้ดแล้ว รอทดสอบบนเว็บจริง)** ไม่แก้ schema:
   - มุมมองรายสัปดาห์ (จันทร์–อาทิตย์) ในแท็บ "แผนงาน" สลับ วัน/สัปดาห์ได้ แต่ละวันแสดงแถบเวลา งานที่วางไว้ และวันพัก กดวันแล้วเข้าหน้าแผนของวันนั้น
   - เชื่อมสถานะงานเสร็จกับแผน: ติ๊กเสร็จจากหน้าแผนได้ (เปลี่ยนสถานะงานจริง) งานเสร็จขีดฆ่าในแผน แถบสรุปแสดง "เสร็จแล้ว X" ตัวเลือกวางงานแสดงเฉพาะงานที่ยังไม่เสร็จ
   - ส่งออกสัปดาห์เป็นไฟล์ `.ics` (เลือกเวลาเริ่ม งานของแต่ละวันเรียงต่อกันตามนาทีที่วางไว้ ใช้ UID ต่อบล็อก ส่งออกซ้ำแล้วอัปเดตไม่ซ้ำ) สำหรับเปิดบน iPhone แล้ว "เพิ่มทั้งหมด" — ยังไม่ได้ทดสอบบน iPhone จริง
-- [ ] **M4 (ยังไม่เลือก):** ตัวเลือก — ซิงก์ปฏิทินอัตโนมัติ (ต้องตั้ง Google Cloud/OAuth/Edge Function หรือทำเป็น ICS subscription feed; ตอนนี้ `plan_blocks` ยังไม่มีเวลาเริ่ม), PWA, เริ่มเฟส Petty Cash
+- [x] M4-1 — Inbox (ตาราง inbox + แท็บ Inbox) และ [x] หน้าแรกใหม่ — ปฏิทินรายเดือน + กรอง Workspace + สวิตช์วันพัก + รายการงานวันนี้/เลยกำหนด/ใกล้ถึง
+- [ ] M4 ที่เหลือคือ Edge Function + Shortcut (M4-2)
 - [ ] PWA
 
 ### นอกขอบเขต v1 (ทำทีหลัง)
@@ -122,3 +123,4 @@
 | ธ.ค. 2026 | ย้ายจาก React+Vite หลายไฟล์ มาเป็น `index.html` ไฟล์เดียว (CDN) | ขั้นตอนเดิมช้า ผู้ใช้คุ้นกับการแก้ไฟล์ index ไฟล์เดียว; ไม่ต้องแก้ Cloudflare |
 | ธ.ค. 2026 | ปรับดีไซน์เป็นโทนพาสเทล ทำ artifact ตัวอย่างก่อนไฟล์จริง | ให้ดูน่าใช้ และผู้ใช้ถนัดดูผลก่อน |
 | ธ.ค. 2026 | M3 ทำรวม 3 อย่าง (มุมมองสัปดาห์ + เชื่อมสถานะงานกับแผน + ปฏิทิน) แต่ปฏิทินทำแบบส่งออก .ics ก่อน ไม่ทำซิงก์ Google Calendar สด | ซิงก์สดต้องตั้ง OAuth/Google Cloud/Edge Function เสี่ยงและซับซ้อน; .ics ไม่ต้องแก้ schema ไม่เสียเงิน |
+| ธ.ค. 2026 | Deploy จากโฟลเดอร์ public/ ไม่มี build/install, ล้าง build command ใน Cloudflare | build เดิมใช้ Vite ที่ไม่ได้ใช้แล้ว; ลดเวลา ไม่เพิ่มค่าใช้จ่าย และไม่เผยแพร่ไฟล์นอก public |
