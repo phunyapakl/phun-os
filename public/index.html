@@ -149,6 +149,10 @@ button,input,select{font:inherit;color:inherit}
 .hc-t{display:block;font-size:10px;line-height:1.3;padding:1px 4px;margin-top:3px;border-radius:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hc-t.dn{text-decoration:line-through;opacity:.5}
 .hc-more{font-size:10px;color:var(--muted);margin-top:2px}
+.hc-rest{display:block;font-size:10px;font-weight:600;color:var(--muted);margin-top:2px}
+.hc-plan{display:block;font-size:10px;color:var(--muted);margin-top:2px}
+.hc-key{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-top:12px;font-size:12px;color:var(--muted)}
+.hc-key i{display:inline-block;width:14px;height:14px;border-radius:4px;border:1.5px solid var(--line);vertical-align:middle;margin-right:5px;background:repeating-linear-gradient(135deg,transparent 0 3px,var(--line) 3px 4px),var(--surface-2)}
 .hc-sw{position:absolute;top:4px;right:4px;width:26px;height:15px;border-radius:9px;border:0;padding:0;cursor:pointer;background:var(--m-ok)}
 .hc-sw::after{content:"";position:absolute;top:2px;left:13px;width:11px;height:11px;border-radius:50%;background:#fff;transition:left .15s}
 .hc-sw.off{background:var(--muted)}
@@ -221,6 +225,7 @@ function Icon({ name }) {
     edit: 'M12 20h9 M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z',
     trash: 'M3 6h18 M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6 M10 11v6 M14 11v6 M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2',
     close: 'M18 6 6 18 M6 6l12 12',
+    cal: 'M8 2v4 M16 2v4 M3 10h18 M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z',
     prev: 'm15 18-6-6 6-6',
     next: 'm9 18 6-6-6-6',
   }
@@ -538,7 +543,7 @@ function downloadText(filename, text) {
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// ----- ตัวหลัก: โหลดข้อมูลกลาง + สลับมุมมองวัน/สัปดาห์ -----
+// ----- ตัวหลัก: โหลดข้อมูลกลาง + สลับมุมมองวัน/เดือน -----
 function Planner({ start }) {
   const [date, setDate] = useState(start?.date || todayStr())
   const [view, setView] = useState(start?.view || 'day')
@@ -583,11 +588,11 @@ function Planner({ start }) {
         <h2>แผนงาน</h2>
         <div className="tabs sm" role="tablist" aria-label="มุมมอง">
           <button role="tab" aria-selected={view === 'day'} onClick={() => setView('day')}>วัน</button>
-          <button role="tab" aria-selected={view === 'week'} onClick={() => setView('week')}>สัปดาห์</button>
+          <button role="tab" aria-selected={view === 'month'} onClick={() => setView('month')}>เดือน</button>
         </div>
       </div>
       {error && <div className="error">เกิดข้อผิดพลาด: {error}</div>}
-      {!ready ? (error ? null : <p className="sub">กำลังโหลด…</p>) : view === 'day' ? <DayView {...shared} /> : <WeekView {...shared} />}
+      {!ready ? (error ? null : <p className="sub">กำลังโหลด…</p>) : view === 'day' ? <DayView {...shared} /> : <MonthView {...shared} />}
     </div>
   )
 }
@@ -595,12 +600,15 @@ function Planner({ start }) {
 // ----- มุมมองรายวัน -----
 function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
   const [blocks, setBlocks] = useState([])
+  const [allBlocks, setAllBlocks] = useState([]) // บล็อกทุกวัน ใช้ซ่อนงานที่วางแล้วจากตัวเลือก
   const [capacity, setCapacity] = useState(DEFAULT_CAPACITY)
   const [capacityDraft, setCapacityDraft] = useState(String(DEFAULT_CAPACITY / 60))
   const [isRest, setIsRest] = useState(false)
   const [hasSetting, setHasSetting] = useState(false)
   const [pickTask, setPickTask] = useState('')
   const [pickMinutes, setPickMinutes] = useState('60')
+  const [movingId, setMovingId] = useState(null)
+  const [moveDate, setMoveDate] = useState('')
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -609,18 +617,20 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
     async function loadDay() {
       setLoading(true)
       setError('')
-      const [st, bl] = await Promise.all([
+      const [st, bl, all] = await Promise.all([
         supabase.from('day_settings').select('capacity_minutes, is_rest_day').eq('plan_date', date).maybeSingle(),
         supabase.from('plan_blocks').select('id, task_id, planned_minutes').eq('plan_date', date).order('created_at'),
+        supabase.from('plan_blocks').select('id, task_id'),
       ])
       if (cancelled) return
-      if (st.error || bl.error) { setError((st.error || bl.error).message); setLoading(false); return }
+      if (st.error || bl.error || all.error) { setError((st.error || bl.error || all.error).message); setLoading(false); return }
       const cap = st.data?.capacity_minutes ?? DEFAULT_CAPACITY
       setCapacity(cap)
       setCapacityDraft(String(cap / 60))
       setIsRest(st.data?.is_rest_day ?? false)
       setHasSetting(!!st.data)
       setBlocks(bl.data)
+      setAllBlocks(all.data)
       setLoading(false)
     }
     loadDay()
@@ -668,6 +678,7 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
       .single()
     if (error) { setError(error.message); return }
     setBlocks([...blocks, data])
+    setAllBlocks([...allBlocks, { id: data.id, task_id: data.task_id }])
     setPickTask('')
   }
   async function removeBlock(block) {
@@ -675,11 +686,30 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
     const { error } = await supabase.from('plan_blocks').delete().eq('id', block.id)
     if (error) { setError(error.message); return }
     setBlocks(blocks.filter((b) => b.id !== block.id))
+    setAllBlocks(allBlocks.filter((b) => b.id !== block.id))
+  }
+
+  function startMove(block) {
+    if (movingId === block.id) { setMovingId(null); return }
+    setMovingId(block.id)
+    setMoveDate(date < todayStr() ? todayStr() : addDays(date, 1))
+  }
+  async function moveBlock(block) {
+    if (!moveDate || moveDate === date) { setError('เลือกวันที่ใหม่ที่ไม่ใช่วันเดิม'); return }
+    setError('')
+    const st = await supabase.from('day_settings').select('is_rest_day').eq('plan_date', moveDate).maybeSingle()
+    if (st.error) { setError(st.error.message); return }
+    if (st.data?.is_rest_day && !window.confirm(`วันที่ ${formatDate(moveDate)} ตั้งเป็นวันพักไว้ ย้ายงานไปวางวันนั้นจริงไหม`)) return
+    const { error } = await supabase.from('plan_blocks').update({ plan_date: moveDate }).eq('id', block.id)
+    if (error) { setError(error.message); return }
+    setBlocks(blocks.filter((x) => x.id !== block.id))
+    setMovingId(null)
   }
 
   const taskOf = (id) => tasks.find((t) => t.id === id)
   const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
-  const openTasks = tasks.filter((t) => t.status !== 'done')
+  const placedIds = new Set(allBlocks.map((x) => x.task_id))
+  const openTasks = tasks.filter((t) => t.status !== 'done' && !placedIds.has(t.id))
   const planned = blocks.reduce((s, b) => s + b.planned_minutes, 0)
   const doneMin = blocks.reduce((s, b) => s + (taskOf(b.task_id)?.status === 'done' ? b.planned_minutes : 0), 0)
   const over = planned > capacity
@@ -742,7 +772,7 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
         <>
           <form className="card row" onSubmit={addBlock}>
             <select className="input grow" value={pickTask} onChange={(e) => setPickTask(e.target.value)} aria-label="เลือกงาน">
-              <option value="">เลือกงานมาวางในวันนี้</option>
+              <option value="">{openTasks.length === 0 ? 'ไม่มีงานที่ยังไม่ได้วาง' : 'เลือกงานมาวางในวันนี้'}</option>
               {openTasks.map((t) => (<option key={t.id} value={t.id}>{t.title} ({wsName(t.workspace_id)})</option>))}
             </select>
             <input className="input mins" type="number" min="5" step="5" value={pickMinutes} onChange={(e) => setPickMinutes(e.target.value)} aria-label="นาที" title="นาที" />
@@ -756,7 +786,8 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
               const t = taskOf(b.task_id)
               const isDone = t?.status === 'done'
               return (
-                <li key={b.id} className={'item' + (isDone ? ' done' : '')}>
+                <React.Fragment key={b.id}>
+                <li className={'item' + (isDone ? ' done' : '')}>
                   {t ? (
                     <input className="check" type="checkbox" checked={isDone} onChange={() => onToggleTask(t)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
                   ) : (
@@ -767,8 +798,18 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
                     {t && <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>}
                     <span className="chip due">{fmt(b.planned_minutes)}</span>
                   </span>
+                  {t && !isDone && <button className="icon-btn" onClick={() => startMove(b)} title="ย้ายวัน" aria-label="ย้ายไปวันอื่น"><Icon name="cal" /></button>}
                   <button className="icon-btn danger" onClick={() => removeBlock(b)} title="เอาออกจากแผน" aria-label="เอาออกจากแผน"><Icon name="close" /></button>
                 </li>
+                {movingId === b.id && (
+                  <li className="item">
+                    <span>ย้ายไปวันที่</span>
+                    <input className="input" type="date" value={moveDate} onChange={(e) => setMoveDate(e.target.value)} aria-label="วันที่ต้องการย้ายไป" />
+                    <button className="btn" onClick={() => moveBlock(b)}>ย้าย</button>
+                    <button className="btn soft" onClick={() => setMovingId(null)}>ยกเลิก</button>
+                  </li>
+                )}
+                </React.Fragment>
               )
             })}
           </ul>
@@ -778,11 +819,19 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
   )
 }
 
-// ----- มุมมองรายสัปดาห์ (จันทร์–อาทิตย์) -----
-function WeekView({ date, setDate, workspaces, tasks, openDay }) {
-  const start = mondayOf(date)
-  const end = addDays(start, 6)
-  const days = Array.from({ length: 7 }, (_, i) => addDays(start, i))
+// ----- มุมมองรายเดือน (งานที่วางแผนไว้ + วันพัก/ปิดรับงาน) -----
+function MonthView({ date, setDate, workspaces, tasks, openDay }) {
+  const pad = (v) => String(v).padStart(2, '0')
+  const [y, m] = date.split('-').map(Number)
+  const monthKey = `${y}-${pad(m)}`
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7
+  const nDays = new Date(y, m, 0).getDate()
+  const nCells = Math.ceil((lead + nDays) / 7) * 7
+  const gridStart = addDays(`${monthKey}-01`, -lead)
+  const gridEnd = addDays(gridStart, nCells - 1)
+  const today = todayStr()
+  const isThisMonth = monthKey === today.slice(0, 7)
+
   const [blocks, setBlocks] = useState([])
   const [settings, setSettings] = useState({})
   const [loading, setLoading] = useState(true)
@@ -797,8 +846,8 @@ function WeekView({ date, setDate, workspaces, tasks, openDay }) {
       setError('')
       setIcsText('')
       const [st, bl] = await Promise.all([
-        supabase.from('day_settings').select('plan_date, capacity_minutes, is_rest_day').gte('plan_date', start).lte('plan_date', end),
-        supabase.from('plan_blocks').select('id, task_id, plan_date, planned_minutes').gte('plan_date', start).lte('plan_date', end).order('created_at'),
+        supabase.from('day_settings').select('plan_date, capacity_minutes, is_rest_day').gte('plan_date', gridStart).lte('plan_date', gridEnd),
+        supabase.from('plan_blocks').select('id, task_id, plan_date, planned_minutes').gte('plan_date', gridStart).lte('plan_date', gridEnd).order('created_at'),
       ])
       if (cancelled) return
       if (st.error || bl.error) { setError((st.error || bl.error).message); setLoading(false); return }
@@ -810,106 +859,106 @@ function WeekView({ date, setDate, workspaces, tasks, openDay }) {
     }
     load()
     return () => { cancelled = true }
-  }, [start])
+  }, [gridStart, gridEnd])
+
+  function changeMonth(n) {
+    const x = new Date(y, m - 1 + n, 1)
+    setDate(`${x.getFullYear()}-${pad(x.getMonth() + 1)}-01`)
+  }
 
   const taskOf = (id) => tasks.find((t) => t.id === id)
-  const rows = days.map((d) => {
-    const s = settings[d] || { cap: DEFAULT_CAPACITY, rest: false }
+  const monthTitle = new Date(y, m - 1, 1).toLocaleDateString('th-TH', { month: 'long', year: 'numeric' })
+
+  const monthDays = Array.from({ length: nDays }, (_, i) => `${monthKey}-${pad(i + 1)}`)
+  const info = (d) => {
+    const st = settings[d] || { cap: DEFAULT_CAPACITY, rest: false }
     const list = blocks.filter((b) => b.plan_date === d)
-    const planned = list.reduce((sum, b) => sum + b.planned_minutes, 0)
-    return { d, list, planned, cap: s.cap, rest: s.rest }
-  })
-  const totalPlanned = rows.reduce((s, r) => s + r.planned, 0)
-  const totalCap = rows.reduce((s, r) => s + (r.rest ? 0 : r.cap), 0)
-  const restCount = rows.filter((r) => r.rest).length
-  const today = todayStr()
-  const sameWeek = mondayOf(today) === start
+    return { list, planned: list.reduce((s, b) => s + b.planned_minutes, 0), cap: st.cap, rest: st.rest }
+  }
+  const monthInfo = monthDays.map(info)
+  const totalPlanned = monthInfo.reduce((s, r) => s + r.planned, 0)
+  const totalCap = monthInfo.reduce((s, r) => s + (r.rest ? 0 : r.cap), 0)
+  const restCount = monthInfo.filter((r) => r.rest).length
+  const monthBlocks = blocks.filter((b) => b.plan_date.slice(0, 7) === monthKey)
 
   function exportIcs() {
-    const text = buildIcs(blocks, tasks, workspaces, startTime)
+    const text = buildIcs(monthBlocks, tasks, workspaces, startTime)
     if (DEMO) { setIcsText(text); return }
-    downloadText(`phun-os-${start}.ics`, text)
+    downloadText(`phun-os-${monthKey}.ics`, text)
+  }
+
+  const cells = []
+  for (let i = 0; i < nCells; i++) {
+    const d = addDays(gridStart, i)
+    const inMonth = d.slice(0, 7) === monthKey
+    const r = info(d)
+    const bad = r.rest ? r.planned > 0 : r.planned > r.cap
+    cells.push(
+      <div key={d} className="hc-wrap">
+        <button className={'hc-cell' + (inMonth ? '' : ' out') + (d === today ? ' today' : '') + (r.rest ? ' rest' : '')} onClick={() => openDay(d)}
+          aria-label={`เปิดแผนวัน ${thaiDate(d)}${r.rest ? ' วันพัก' : ''}`}>
+          <span className="hc-n">{Number(d.slice(8))}</span>
+          {r.rest && <span className="hc-rest">วันพัก</span>}
+          {r.planned > 0 && <span className="hc-plan" style={bad ? { color: 'var(--bad-fg)', fontWeight: 600 } : undefined}>{fmt(r.planned)}</span>}
+          {r.list.slice(0, 2).map((b) => {
+            const t = taskOf(b.task_id)
+            return <span key={b.id} className={'hc-t ' + (t ? wsClass(workspaces, t.workspace_id) : 'c4') + (t?.status === 'done' ? ' dn' : '')}>{t ? t.title : '(งานถูกลบ)'}</span>
+          })}
+          {r.list.length > 2 && <div className="hc-more">+{r.list.length - 2}</div>}
+        </button>
+      </div>
+    )
   }
 
   return (
     <div>
-      <div className="card">
+      <div className="card hc-cal">
         <div className="datebar">
-          <button className="icon-btn" onClick={() => setDate(addDays(date, -7))} aria-label="สัปดาห์ก่อนหน้า"><Icon name="prev" /></button>
-          <div className="label">
-            <strong>{shortDate(start)} – {shortDate(end)}</strong>
-            {sameWeek && <span className="chip c1">สัปดาห์นี้</span>}
-          </div>
-          <button className="icon-btn" onClick={() => setDate(addDays(date, 7))} aria-label="สัปดาห์ถัดไป"><Icon name="next" /></button>
-          {!sameWeek && <button className="btn soft" onClick={() => setDate(today)}>สัปดาห์นี้</button>}
+          <button className="icon-btn" onClick={() => changeMonth(-1)} aria-label="เดือนก่อนหน้า"><Icon name="prev" /></button>
+          <div className="label"><strong>{monthTitle}</strong>{isThisMonth && <span className="chip c1">เดือนนี้</span>}</div>
+          <button className="icon-btn" onClick={() => changeMonth(1)} aria-label="เดือนถัดไป"><Icon name="next" /></button>
+          {!isThisMonth && <button className="btn soft" onClick={() => setDate(today)}>เดือนนี้</button>}
         </div>
         {error && <div className="error" style={{ marginTop: 12, marginBottom: 0 }}>เกิดข้อผิดพลาด: {error}</div>}
         {!loading && (
           <div className="caption" style={{ marginTop: 12 }}>
-            <span className="left">รวมทั้งสัปดาห์ วางแผน {fmt(totalPlanned)} จากความจุ {fmt(totalCap)}</span>
+            <span className="left">รวมทั้งเดือน วางแผน {fmt(totalPlanned)} จากความจุ {fmt(totalCap)}</span>
             <span className="right">{restCount > 0 ? `วันพัก ${restCount} วัน` : 'ยังไม่ได้ตั้งวันพัก'}</span>
           </div>
         )}
+        {loading ? (
+          <p className="sub">กำลังโหลด…</p>
+        ) : (
+          <>
+            <div className="hc-grid">
+              {['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
+              {cells}
+            </div>
+            <div className="hc-key">
+              <span><i />วันพัก (ปิดรับงาน)</span>
+              <span>เวลาที่วางแผนไว้ในวันนั้น (สีแดง = เกินความจุ หรือมีงานในวันพัก)</span>
+              <span>กดที่วันเพื่อเปิดแผนของวันนั้น</span>
+            </div>
+          </>
+        )}
       </div>
 
-      {loading ? (
-        <p className="sub">กำลังโหลด…</p>
-      ) : (
-        <>
-          <ul className="list">
-            {rows.map((r) => {
-              const pct = r.cap > 0 ? Math.min(100, Math.round((r.planned / r.cap) * 100)) : r.planned > 0 ? 100 : 0
-              const tone = toneOf(r.planned, r.cap, r.rest)
-              const shown = r.list.slice(0, 3)
-              return (
-                <li key={r.d}>
-                  <button className={'day' + (r.d === today ? ' today' : '') + (r.rest ? ' rest' : '')} onClick={() => openDay(r.d)} aria-label={`เปิดแผนวัน ${thaiDate(r.d)}`}>
-                    <span className="daydate">
-                      <small>{localDate(r.d).toLocaleDateString('th-TH', { weekday: 'short' })}</small>
-                      <b>{localDate(r.d).getDate()}</b>
-                    </span>
-                    <span className="daybody">
-                      <span className="mini"><span className={'fill ' + tone} style={{ width: pct + '%' }} /></span>
-                      <span className="daytext">
-                        {r.rest ? 'วันพัก' : `${fmt(r.planned)} / ${fmt(r.cap)}`}
-                        {r.rest && r.planned > 0 && ` · มีงานวางอยู่ ${fmt(r.planned)}`}
-                      </span>
-                      {r.list.length > 0 && (
-                        <span className="blks">
-                          {shown.map((b) => {
-                            const t = taskOf(b.task_id)
-                            return (
-                              <span key={b.id} className={'chip ' + (t ? wsClass(workspaces, t.workspace_id) : 'c4') + (t?.status === 'done' ? ' dn' : '')}>
-                                {t ? t.title : '(งานถูกลบ)'}
-                              </span>
-                            )
-                          })}
-                          {r.list.length > 3 && <span className="chip due">+{r.list.length - 3}</span>}
-                        </span>
-                      )}
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
-
-          <div className="card" style={{ marginTop: 16 }}>
-            <h3 style={{ fontSize: 16, marginBottom: 8 }}>ส่งออกลงปฏิทิน</h3>
-            <div className="row">
-              <label className="row" style={{ gap: 8 }}>
-                <span>เริ่มงานเวลา</span>
-                <input className="input" type="time" value={startTime} onChange={(e) => e.target.value && setStartTime(e.target.value)} />
-              </label>
-              <button className="btn" onClick={exportIcs} disabled={blocks.length === 0}>{DEMO ? 'ดูตัวอย่างไฟล์ .ics' : 'ดาวน์โหลดไฟล์ .ics'}</button>
-            </div>
-            <p className="sub" style={{ margin: '10px 0 0' }}>
-              งานของแต่ละวันจะเรียงต่อกันตั้งแต่เวลาที่เลือก เปิดไฟล์บน iPhone แล้วกด "เพิ่มทั้งหมด" ส่งออกซ้ำได้ งานเดิมจะถูกอัปเดต ไม่ซ้ำ
-              {DEMO && ' (ในโหมดตัวอย่างดาวน์โหลดไม่ได้ จึงแสดงเนื้อหาไฟล์ให้ดูแทน)'}
-            </p>
-            {icsText && <textarea className="input" readOnly rows={10} value={icsText} style={{ width: '100%', marginTop: 10, fontFamily: 'monospace', fontSize: 12 }} />}
+      {!loading && (
+        <div className="card">
+          <h3 style={{ fontSize: 16, marginBottom: 8 }}>ส่งออกลงปฏิทิน (ทั้งเดือน)</h3>
+          <div className="row">
+            <label className="row" style={{ gap: 8 }}>
+              <span>เริ่มงานเวลา</span>
+              <input className="input" type="time" value={startTime} onChange={(e) => e.target.value && setStartTime(e.target.value)} />
+            </label>
+            <button className="btn" onClick={exportIcs} disabled={monthBlocks.length === 0}>{DEMO ? 'ดูตัวอย่างไฟล์ .ics' : 'ดาวน์โหลดไฟล์ .ics'}</button>
           </div>
-        </>
+          <p className="sub" style={{ margin: '10px 0 0' }}>
+            งานของแต่ละวันจะเรียงต่อกันตั้งแต่เวลาที่เลือก เปิดไฟล์บน iPhone แล้วกด "เพิ่มทั้งหมด" ส่งออกซ้ำได้ งานเดิมจะถูกอัปเดต ไม่ซ้ำ
+            {DEMO && ' (ในโหมดตัวอย่างดาวน์โหลดไม่ได้ จึงแสดงเนื้อหาไฟล์ให้ดูแทน)'}
+          </p>
+          {icsText && <textarea className="input" readOnly rows={10} value={icsText} style={{ width: '100%', marginTop: 10, fontFamily: 'monospace', fontSize: 12 }} />}
+        </div>
       )}
     </div>
   )
