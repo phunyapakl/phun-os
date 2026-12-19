@@ -134,6 +134,36 @@ button,input,select{font:inherit;color:inherit}
 .caption{display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:14px}
 .caption .left{color:var(--muted)}
 .caption .right{font-weight:500}
+
+/* ---------- หน้าแรก (ปฏิทิน) ---------- */
+.hc-cal{position:relative}
+.hc-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin-top:12px}
+.hc-dow{text-align:center;font-size:12px;color:var(--muted)}
+.hc-wrap{position:relative}
+.hc-cell{display:block;width:100%;height:100%;min-width:0;min-height:96px;overflow:hidden;text-align:left;border:1.5px solid var(--line);border-radius:12px;padding:4px 5px;background:var(--surface);cursor:pointer;color:inherit}
+.hc-cell:hover{background:var(--surface-2)}
+.hc-cell.out{opacity:.35}
+.hc-cell.today{border-color:var(--accent);background:var(--accent-soft)}
+.hc-cell.rest{background:repeating-linear-gradient(135deg,transparent 0 5px,var(--line) 5px 6px),var(--surface-2)}
+.hc-n{font-size:12px;font-weight:500}
+.hc-t{display:block;font-size:10px;line-height:1.3;padding:1px 4px;margin-top:3px;border-radius:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hc-t.dn{text-decoration:line-through;opacity:.5}
+.hc-more{font-size:10px;color:var(--muted);margin-top:2px}
+.hc-sw{position:absolute;top:4px;right:4px;width:26px;height:15px;border-radius:9px;border:0;padding:0;cursor:pointer;background:var(--m-ok)}
+.hc-sw::after{content:"";position:absolute;top:2px;left:13px;width:11px;height:11px;border-radius:50%;background:#fff;transition:left .15s}
+.hc-sw.off{background:var(--muted)}
+.hc-sw.off::after{left:2px}
+.hc-back{position:fixed;inset:0;z-index:4}
+.hc-pop{position:absolute;z-index:5;width:290px;max-width:calc(100% - 8px);background:var(--surface);border-radius:16px;padding:12px;box-shadow:0 10px 36px rgba(60,40,120,.28)}
+.hc-pop h3{font-size:15px;display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px}
+.hc-line{display:flex;align-items:center;gap:8px;padding:6px 0}
+.hc-line.done .title{text-decoration:line-through;opacity:.6}
+.hc-line .title{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}
+@media (max-width:560px){
+  .hc-cell{min-height:76px;padding:3px}
+  .hc-t{font-size:9px;padding:0 3px}
+  .hc-pop{position:fixed;left:8px!important;right:8px;bottom:calc(8px + env(safe-area-inset-bottom,0px));top:auto!important;width:auto;max-width:none}
+}
 </style>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
 <script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
@@ -509,9 +539,9 @@ function downloadText(filename, text) {
 }
 
 // ----- ตัวหลัก: โหลดข้อมูลกลาง + สลับมุมมองวัน/สัปดาห์ -----
-function Planner() {
-  const [date, setDate] = useState(todayStr())
-  const [view, setView] = useState('day')
+function Planner({ start }) {
+  const [date, setDate] = useState(start?.date || todayStr())
+  const [view, setView] = useState(start?.view || 'day')
   const [workspaces, setWorkspaces] = useState([])
   const [tasks, setTasks] = useState([])
   const [ready, setReady] = useState(false)
@@ -1027,11 +1057,226 @@ function Inbox() {
   )
 }
 
+// ---------- Home (หน้าแรก: ปฏิทิน + รายการงาน) ----------
+function Home({ goDay }) {
+  const t0 = todayStr().split('-').map(Number)
+  const [ym, setYm] = useState([t0[0], t0[1] - 1])
+  const [workspaces, setWorkspaces] = useState([])
+  const [tasks, setTasks] = useState([])
+  const [settings, setSettings] = useState({})
+  const [filter, setFilter] = useState([])
+  const [pop, setPop] = useState(null)
+  const [ready, setReady] = useState(false)
+  const [error, setError] = useState('')
+
+  const [y, m] = ym
+  const pad = (v) => String(v).padStart(2, '0')
+  const monthKey = `${y}-${pad(m + 1)}`
+  const lead = (new Date(y, m, 1).getDay() + 6) % 7
+  const nDays = new Date(y, m + 1, 0).getDate()
+  const nCells = Math.ceil((lead + nDays) / 7) * 7
+  const gridStart = addDays(`${monthKey}-01`, -lead)
+  const gridEnd = addDays(gridStart, nCells - 1)
+  const today = todayStr()
+
+  useEffect(() => {
+    async function load() {
+      const [ws, tk] = await Promise.all([
+        supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
+        supabase.from('tasks').select('id, title, workspace_id, due_date, status, created_at').neq('status', 'cancelled'),
+      ])
+      if (ws.error || tk.error) { setError((ws.error || tk.error).message); return }
+      setWorkspaces(ws.data)
+      setTasks(tk.data)
+      setReady(true)
+    }
+    load()
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    supabase.from('day_settings').select('plan_date, capacity_minutes, is_rest_day').gte('plan_date', gridStart).lte('plan_date', gridEnd)
+      .then(({ data, error }) => {
+        if (cancelled) return
+        if (error) { setError(error.message); return }
+        const map = {}
+        data.forEach((r) => { map[r.plan_date] = { cap: r.capacity_minutes, rest: r.is_rest_day } })
+        setSettings(map)
+      })
+    return () => { cancelled = true }
+  }, [gridStart, gridEnd])
+
+  useEffect(() => {
+    if (!pop) return
+    const h = (e) => { if (e.key === 'Escape') setPop(null) }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [pop])
+
+  async function toggleTask(task) {
+    setError('')
+    const isDone = task.status === 'done'
+    const { error } = await supabase.from('tasks')
+      .update({ status: isDone ? 'todo' : 'done', completed_at: isDone ? null : new Date().toISOString() })
+      .eq('id', task.id)
+    if (error) { setError(error.message); return }
+    setTasks(tasks.map((t) => (t.id === task.id ? { ...t, status: isDone ? 'todo' : 'done' } : t)))
+  }
+
+  // เปิด/ปิดวัน = วันพัก (ใช้ตาราง day_settings เดิม เหมือนสวิตช์ "วันพัก" ในหน้าแผนงาน)
+  async function toggleRest(d) {
+    setError('')
+    const cur = settings[d]
+    const next = !(cur && cur.rest)
+    const q = cur
+      ? supabase.from('day_settings').update({ is_rest_day: next }).eq('plan_date', d)
+      : supabase.from('day_settings').insert({ plan_date: d, capacity_minutes: DEFAULT_CAPACITY, is_rest_day: next })
+    const { error } = await q
+    if (error) { setError(error.message); return }
+    setSettings({ ...settings, [d]: { cap: cur ? cur.cap : DEFAULT_CAPACITY, rest: next } })
+  }
+
+  function changeMonth(n) {
+    const x = new Date(y, m + n, 1)
+    setYm([x.getFullYear(), x.getMonth()])
+    setPop(null)
+  }
+  function openPop(e, d) {
+    if (pop && pop.d === d) { setPop(null); return }
+    const wrap = e.currentTarget.parentElement
+    const box = wrap.closest('.hc-cal')
+    const right = wrap.offsetLeft + wrap.offsetWidth + 6
+    const left = right + 290 > box.offsetWidth ? Math.max(0, wrap.offsetLeft - 296) : right
+    setPop({ d, left, top: wrap.offsetTop })
+  }
+  function toggleFilter(id) {
+    setFilter(filter.includes(id) ? filter.filter((x) => x !== id) : [...filter, id])
+  }
+
+  const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
+  const shown = filter.length ? tasks.filter((t) => filter.includes(t.workspace_id)) : tasks
+  const week = addDays(today, 7)
+  const dueToday = shown.filter((t) => t.due_date === today).sort(byDueDate)
+  const overdue = shown.filter((t) => t.status !== 'done' && t.due_date && t.due_date < today).sort(byDueDate)
+  const upcoming = shown.filter((t) => t.status !== 'done' && t.due_date && t.due_date > today && t.due_date <= week).sort(byDueDate)
+  const monthTitle = new Date(y, m, 1).toLocaleDateString('th-TH', { month: 'long', year: 'numeric' })
+  const isThisMonth = monthKey === today.slice(0, 7)
+
+  function row(t, kind) {
+    const isDone = t.status === 'done'
+    return (
+      <li key={t.id} className={'item' + (isDone ? ' done' : '')}>
+        <input className="check" type="checkbox" checked={isDone} onChange={() => toggleTask(t)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
+        <span className="title">{t.title}</span>
+        <span className="meta">
+          {kind === 'late' && <span className="chip late">เลยกำหนด {formatDate(t.due_date)}</span>}
+          {kind === 'soon' && <span className="chip due">{shortDate(t.due_date)}</span>}
+          <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>
+        </span>
+      </li>
+    )
+  }
+  function section(title, list, kind, emptyText, color) {
+    return (
+      <div>
+        <h3 className="section-title" style={color ? { color } : undefined}>{title} ({list.length})</h3>
+        {list.length === 0 ? <div className="sub" style={{ padding: '0 4px' }}>{emptyText}</div> : <ul className="list">{list.map((t) => row(t, kind))}</ul>}
+      </div>
+    )
+  }
+
+  const cells = []
+  for (let i = 0; i < nCells; i++) {
+    const d = addDays(gridStart, i)
+    const inMonth = d.slice(0, 7) === monthKey
+    const list = shown.filter((t) => t.due_date === d)
+    const rest = !!settings[d]?.rest
+    const dayNum = Number(d.slice(8))
+    cells.push(
+      <div key={d} className="hc-wrap">
+        <button className={'hc-cell' + (inMonth ? '' : ' out') + (d === today ? ' today' : '') + (rest ? ' rest' : '')} onClick={(e) => openPop(e, d)}
+          aria-label={`${thaiDate(d)} มี ${list.length} งาน${rest ? ' วันพัก' : ''}`}>
+          <span className="hc-n">{dayNum}</span>
+          {list.slice(0, 3).map((t) => (
+            <span key={t.id} className={'hc-t ' + wsClass(workspaces, t.workspace_id) + (t.status === 'done' ? ' dn' : '')}>{t.title}</span>
+          ))}
+          {list.length > 3 && <div className="hc-more">+{list.length - 3}</div>}
+        </button>
+        {inMonth && (
+          <button className={'hc-sw' + (rest ? ' off' : '')} role="switch" aria-checked={!rest} onClick={() => toggleRest(d)}
+            aria-label={`เปิด/ปิดวันที่ ${dayNum} (ปิด = วันพัก)`} title={rest ? 'วันพัก (ปิดอยู่)' : 'วันทำงาน (เปิดอยู่)'} />
+        )}
+      </div>
+    )
+  }
+
+  const popList = pop ? shown.filter((t) => t.due_date === pop.d) : []
+  const popRest = pop ? !!settings[pop.d]?.rest : false
+
+  return (
+    <div>
+      <div className="page-head">
+        <h2>ปฏิทิน</h2>
+        <span className="sub">วันนี้ {thaiDate(today)}</span>
+      </div>
+
+      <div className="filters" role="group" aria-label="กรองตาม Workspace">
+        <button className="pill" aria-pressed={filter.length === 0} onClick={() => setFilter([])}>ทุก Workspace</button>
+        {workspaces.map((w) => (
+          <button key={w.id} className="pill" aria-pressed={filter.includes(w.id)} onClick={() => toggleFilter(w.id)}>{w.name}</button>
+        ))}
+      </div>
+
+      {error && <div className="error">เกิดข้อผิดพลาด: {error}</div>}
+      {!ready ? (error ? null : <p className="sub">กำลังโหลด…</p>) : (
+        <>
+          <div className="card hc-cal">
+            <div className="datebar">
+              <button className="icon-btn" onClick={() => changeMonth(-1)} aria-label="เดือนก่อนหน้า"><Icon name="prev" /></button>
+              <div className="label"><strong>{monthTitle}</strong></div>
+              {!isThisMonth && <button className="btn soft" onClick={() => { setYm([t0[0], t0[1] - 1]); setPop(null) }}>เดือนนี้</button>}
+              <button className="icon-btn" onClick={() => changeMonth(1)} aria-label="เดือนถัดไป"><Icon name="next" /></button>
+            </div>
+            <div className="hc-grid">
+              {['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
+              {cells}
+            </div>
+            {pop && (
+              <>
+                <div className="hc-back" onClick={() => setPop(null)} />
+                <div className="hc-pop" style={{ left: pop.left, top: pop.top }} role="dialog" aria-label={thaiDate(pop.d)}>
+                  <h3><span>{thaiDate(pop.d)}</span><button className="icon-btn" onClick={() => setPop(null)} aria-label="ปิด"><Icon name="close" /></button></h3>
+                  {popRest && <div className="note ok" style={{ marginTop: 0, marginBottom: 6 }}>วันพัก</div>}
+                  {popList.length === 0 && <div className="sub">ไม่มีงานที่ครบกำหนดวันนี้</div>}
+                  {popList.map((t) => (
+                    <div key={t.id} className={'hc-line' + (t.status === 'done' ? ' done' : '')}>
+                      <input className="check" type="checkbox" checked={t.status === 'done'} onChange={() => toggleTask(t)} aria-label={t.status === 'done' ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
+                      <span className="title">{t.title}</span>
+                      <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>
+                    </div>
+                  ))}
+                  <button className="btn soft" style={{ marginTop: 8, width: '100%' }} onClick={() => goDay(pop.d)}>เปิดแผนของวันนี้</button>
+                </div>
+              </>
+            )}
+          </div>
+
+          {section('งานวันนี้', dueToday, 'today', 'วันนี้ไม่มีงานที่ครบกำหนด')}
+          {section('งานเลยกำหนด', overdue, 'late', 'ไม่มีงานค้าง', 'var(--bad-fg)')}
+          {section('งานที่กำลังจะมาถึง (7 วัน)', upcoming, 'soon', 'ยังไม่มีงานใน 7 วันข้างหน้า')}
+        </>
+      )}
+    </div>
+  )
+}
+
 // ---------- App ----------
 function App() {
   const [session, setSession] = useState(null)
   const [checking, setChecking] = useState(true)
-  const [tab, setTab] = useState('tasks')
+  const [tab, setTab] = useState('home')
+  const [planStart, setPlanStart] = useState(null)
+  function goDay(d) { setPlanStart({ date: d, view: 'day' }); setTab('planner') }
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => { setSession(data.session); setChecking(false) })
@@ -1053,11 +1298,12 @@ function App() {
         </div>
       </div>
       <div className="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'home'} onClick={() => setTab('home')}>หน้าแรก</button>
         <button role="tab" aria-selected={tab === 'tasks'} onClick={() => setTab('tasks')}>งาน</button>
-        <button role="tab" aria-selected={tab === 'planner'} onClick={() => setTab('planner')}>แผนงาน</button>
+        <button role="tab" aria-selected={tab === 'planner'} onClick={() => { setPlanStart(null); setTab('planner') }}>แผนงาน</button>
         <button role="tab" aria-selected={tab === 'inbox'} onClick={() => setTab('inbox')}>Inbox</button>
       </div>
-      {tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner /> : <Inbox />}
+      {tab === 'home' ? <Home goDay={goDay} /> : tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner key={planStart ? planStart.date : 'p'} start={planStart} /> : <Inbox />}
     </div>
   )
 }
