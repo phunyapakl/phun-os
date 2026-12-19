@@ -2,7 +2,7 @@
   "name": "phun-os",
   "compatibility_date": "2026-12-01",
   "assets": {
-    "directory": "./dist",
+    "directory": "./public",
     "not_found_handling": "single-page-application"
   }
 }
