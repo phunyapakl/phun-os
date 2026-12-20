@@ -45,6 +45,8 @@
 - Supabase project: `phun-os` (id `arqarvrclrzarupbardk`, region Singapore)
 - Deploy: `phun-os.phunyapa-kl.workers.dev`
 - Claude เขียนลง GitHub ได้ตอนนี้ (connector ใช้งานได้แล้ว) หรืออัปเดตเอง: เข้าโฟลเดอร์ public/ → Add file → Upload files ทับ index.html → Commit → รอ Cloudflare deploy ราว 30 วินาที Cloudflare: Build command ว่าง, Deploy command npx wrangler deploy, wrangler.jsonc ชี้ ./public
+- Edge Function `inbox-capture` ใช้ secret `INBOX_TOKEN` (ตั้งใน Supabase → Edge Functions → Secrets; ค่าจริงเก็บใน Password Manager และใน Shortcut ห้ามวางในแชท) หาเจ้าของ Inbox จาก `workspaces.owner_id` (ระบบผู้ใช้คนเดียว)
+- `service_role` ได้สิทธิ์ SELECT บน `workspaces` และ INSERT บน `inbox` เท่านั้น (ตารางใหม่ที่จะให้ Edge Function เขียน ต้อง GRANT ให้ service_role เองด้วย ไม่ได้ติดมาอัตโนมัติ)
 - ⚠️ ระวัง Supabase plugin ใน Claude อาจชี้ไปบัญชีของบริษัทอื่น — ตรวจ project ทุกครั้งก่อนรัน SQL/migration
 
 ## 5. สถานะ Milestone
@@ -65,7 +67,8 @@
   - เชื่อมสถานะงานเสร็จกับแผน: ติ๊กเสร็จจากหน้าแผนได้ (เปลี่ยนสถานะงานจริง) งานเสร็จขีดฆ่าในแผน แถบสรุปแสดง "เสร็จแล้ว X" ตัวเลือกวางงานแสดงเฉพาะงานที่ยังไม่เสร็จ
   - ส่งออกสัปดาห์เป็นไฟล์ `.ics` (เลือกเวลาเริ่ม งานของแต่ละวันเรียงต่อกันตามนาทีที่วางไว้ ใช้ UID ต่อบล็อก ส่งออกซ้ำแล้วอัปเดตไม่ซ้ำ) สำหรับเปิดบน iPhone แล้ว "เพิ่มทั้งหมด" — ยังไม่ได้ทดสอบบน iPhone จริง
 - [x] M4-1 — Inbox (ตาราง inbox + แท็บ Inbox) และ [x] หน้าแรกใหม่ — ปฏิทินรายเดือน + กรอง Workspace + สวิตช์วันพัก + รายการงานวันนี้/เลยกำหนด/ใกล้ถึง
-- [ ] M4 ที่เหลือคือ Edge Function + Shortcut (M4-2)
+- [x] **M4-2** — จดเข้า Inbox จาก iPhone: Edge Function `inbox-capture` (verify_jwt ปิด ตรวจโทเคนในโค้ด) + Shortcut "จดงาน" (Ask for Text → POST พร้อม header `x-phun-token`) ทดสอบบนมือถือจริงผ่านแล้ว ไม่แก้ index.html/schema
+- [x] **M4 จบ**
 - [ ] PWA
 
 ### นอกขอบเขต v1 (ทำทีหลัง)
@@ -107,6 +110,8 @@
 - งานที่ถูกลบ (cancelled) แต่ยังมีบล็อกในแผน จะแสดงเป็น "(งานนี้ถูกลบแล้ว)" และกด ✕ เอาออกได้
 - `plan_blocks` ไม่มีเวลาเริ่ม การส่งออก .ics จึงเรียงงานต่อกันจากเวลาเริ่มที่เลือก (ยังไม่ผูกกับเวลาจริง)
 - `index.html` แปลงโค้ดในเบราว์เซอร์ทุกครั้งที่เปิด โหลดครั้งแรกช้ากว่าแบบ build เล็กน้อย ถ้าไฟล์ยาวจนแก้ยากค่อยพิจารณาแยกส่วน
+- Shortcut ส่งได้เฉพาะข้อความล้วนเข้า Inbox (ยังไม่เลือก Workspace/วันที่) และต้องออนไลน์ตอนส่ง; ข้อความยาวเกิน 1,000 ตัวอักษรถูกตัด
+- ใครมีโทเคนก็ยัดข้อความเข้า Inbox ได้ (อ่าน/ลบข้อมูลอื่นไม่ได้)
 
 ## 10. Decision Log
 
@@ -124,3 +129,4 @@
 | ธ.ค. 2026 | ปรับดีไซน์เป็นโทนพาสเทล ทำ artifact ตัวอย่างก่อนไฟล์จริง | ให้ดูน่าใช้ และผู้ใช้ถนัดดูผลก่อน |
 | ธ.ค. 2026 | M3 ทำรวม 3 อย่าง (มุมมองสัปดาห์ + เชื่อมสถานะงานกับแผน + ปฏิทิน) แต่ปฏิทินทำแบบส่งออก .ics ก่อน ไม่ทำซิงก์ Google Calendar สด | ซิงก์สดต้องตั้ง OAuth/Google Cloud/Edge Function เสี่ยงและซับซ้อน; .ics ไม่ต้องแก้ schema ไม่เสียเงิน |
 | ธ.ค. 2026 | Deploy จากโฟลเดอร์ public/ ไม่มี build/install, ล้าง build command ใน Cloudflare | build เดิมใช้ Vite ที่ไม่ได้ใช้แล้ว; ลดเวลา ไม่เพิ่มค่าใช้จ่าย และไม่เผยแพร่ไฟล์นอก public |
+| ธ.ค. 2026 | จดจากมือถือด้วย Edge Function + โทเคนลับ (ไม่ใช้ล็อกอิน Supabase ใน Shortcut) | Shortcut ล็อกอินไม่สะดวก; โทเคนเขียนได้แค่ Inbox ความเสี่ยงต่ำ; free tier ไม่เสียเงิน |
