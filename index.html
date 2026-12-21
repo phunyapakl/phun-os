@@ -1024,7 +1024,7 @@ function MonthView({ date, setDate, workspaces, tasks, openDay }) {
   const pad = (v) => String(v).padStart(2, '0')
   const [y, m] = date.split('-').map(Number)
   const monthKey = `${y}-${pad(m)}`
-  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7
+  const lead = new Date(y, m - 1, 1).getDay()
   const nDays = new Date(y, m, 0).getDate()
   const nCells = Math.ceil((lead + nDays) / 7) * 7
   const gridStart = addDays(`${monthKey}-01`, -lead)
@@ -1133,7 +1133,7 @@ function MonthView({ date, setDate, workspaces, tasks, openDay }) {
         ) : (
           <>
             <div className="hc-grid">
-              {['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
+              {['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
               {cells}
             </div>
             <div className="hc-key">
@@ -1317,6 +1317,7 @@ function Home({ goDay }) {
   const [settings, setSettings] = useState({})
   const [filter, setFilter] = useState([])
   const [pop, setPop] = useState(null)
+  const [blocks, setBlocks] = useState([])
   const [qaTitle, setQaTitle] = useState('')
   const [qaWs, setQaWs] = useState('')
   const [qaMin, setQaMin] = useState('60')
@@ -1326,22 +1327,28 @@ function Home({ goDay }) {
   const [y, m] = ym
   const pad = (v) => String(v).padStart(2, '0')
   const monthKey = `${y}-${pad(m + 1)}`
-  const lead = (new Date(y, m, 1).getDay() + 6) % 7
+  const lead = new Date(y, m, 1).getDay()
   const nDays = new Date(y, m + 1, 0).getDate()
   const nCells = Math.ceil((lead + nDays) / 7) * 7
   const gridStart = addDays(`${monthKey}-01`, -lead)
   const gridEnd = addDays(gridStart, nCells - 1)
   const today = todayStr()
+  const placed = {}
+  blocks.forEach((b) => { (placed[b.task_id] = placed[b.task_id] || []).push(b.plan_date) })
+  // งานที่วางแผนไว้ → แสดงในวันที่วาง; ยังไม่ได้วาง → แสดงในวันกำหนดส่ง
+  const onDay = (t, d) => (placed[t.id] ? placed[t.id].includes(d) : t.due_date === d)
 
   useEffect(() => {
     async function load() {
-      const [ws, tk] = await Promise.all([
+      const [ws, tk, bl] = await Promise.all([
         supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
         supabase.from('tasks').select('id, title, workspace_id, due_date, status, created_at, ' + RC).neq('status', 'cancelled'),
+        supabase.from('plan_blocks').select('task_id, plan_date'),
       ])
-      if (ws.error || tk.error) { setError((ws.error || tk.error).message); return }
+      if (ws.error || tk.error || bl.error) { setError((ws.error || tk.error || bl.error).message); return }
       setWorkspaces(ws.data)
       setTasks(tk.data)
+      setBlocks(bl.data)
       setReady(true)
     }
     load()
@@ -1441,7 +1448,7 @@ function Home({ goDay }) {
   for (let i = 0; i < nCells; i++) {
     const d = addDays(gridStart, i)
     const inMonth = d.slice(0, 7) === monthKey
-    const list = shown.filter((t) => t.status !== 'done' && t.due_date === d)
+    const list = shown.filter((t) => t.status !== 'done' && onDay(t, d))
     const rest = !!settings[d]?.rest
     const dayNum = Number(d.slice(8))
     cells.push(
@@ -1476,9 +1483,10 @@ function Home({ goDay }) {
     setQaTitle('')
     const b = await supabase.from('plan_blocks').insert({ task_id: t.data.id, plan_date: pop.d, planned_minutes: mins })
     if (b.error) setError('สร้างงานแล้ว แต่วางลงแผนไม่สำเร็จ: ' + b.error.message)
+    else setBlocks([...blocks, { task_id: t.data.id, plan_date: pop.d }])
   }
-  const popList = pop ? shown.filter((t) => t.status !== 'done' && t.due_date === pop.d) : []
-  const popDone = pop ? shown.filter((t) => t.status === 'done' && t.due_date === pop.d) : []
+  const popList = pop ? shown.filter((t) => t.status !== 'done' && onDay(t, pop.d)) : []
+  const popDone = pop ? shown.filter((t) => t.status === 'done' && onDay(t, pop.d)) : []
   const popRest = pop ? !!settings[pop.d]?.rest : false
 
   return (
@@ -1506,7 +1514,7 @@ function Home({ goDay }) {
               <button className="icon-btn" onClick={() => changeMonth(1)} aria-label="เดือนถัดไป"><Icon name="next" /></button>
             </div>
             <div className="hc-grid">
-              {['จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส', 'อา'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
+              {['อา', 'จ', 'อ', 'พ', 'พฤ', 'ศ', 'ส'].map((x) => (<div key={x} className="hc-dow">{x}</div>))}
               {cells}
             </div>
             {pop && (
@@ -1515,7 +1523,7 @@ function Home({ goDay }) {
                 <div className="hc-pop" style={{ left: pop.left, top: pop.top }} role="dialog" aria-label={thaiDate(pop.d)}>
                   <h3><span>{thaiDate(pop.d)}</span><button className="icon-btn" onClick={() => setPop(null)} aria-label="ปิด"><Icon name="close" /></button></h3>
                   {popRest && <div className="note ok" style={{ marginTop: 0, marginBottom: 6 }}>วันพัก</div>}
-                  {popList.length === 0 && <div className="sub">ไม่มีงานที่ครบกำหนดวันนี้</div>}
+                  {popList.length === 0 && <div className="sub">ไม่มีงานในวันนี้</div>}
                   {popList.map((t) => (
                     <div key={t.id} className={'hc-line' + (t.status === 'done' ? ' done' : '')}>
                       <input className="check" type="checkbox" checked={t.status === 'done'} onChange={() => toggleTask(t)} aria-label={t.status === 'done' ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
