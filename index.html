@@ -733,7 +733,7 @@ function Planner({ start }) {
 
   function openDay(d) { setDate(d); setView('day') }
 
-  const shared = { date, setDate, workspaces, tasks, onToggleTask: toggleTask, openDay }
+  const shared = { date, setDate, workspaces, tasks, setTasks, onToggleTask: toggleTask, openDay }
 
   return (
     <div>
@@ -751,7 +751,7 @@ function Planner({ start }) {
 }
 
 // ----- มุมมองรายวัน -----
-function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
+function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
   const [blocks, setBlocks] = useState([])
   const [allBlocks, setAllBlocks] = useState([]) // บล็อกทุกวัน ใช้ซ่อนงานที่วางแล้วจากตัวเลือก
   const [capacity, setCapacity] = useState(DEFAULT_CAPACITY)
@@ -760,6 +760,8 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
   const [hasSetting, setHasSetting] = useState(false)
   const [pickTask, setPickTask] = useState('')
   const [pickMinutes, setPickMinutes] = useState('60')
+  const [newTitle, setNewTitle] = useState('')
+  const [newWs, setNewWs] = useState('')
   const [movingId, setMovingId] = useState(null)
   const [moveDate, setMoveDate] = useState('')
   const [loading, setLoading] = useState(true)
@@ -833,6 +835,24 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
     setBlocks([...blocks, data])
     setAllBlocks([...allBlocks, { id: data.id, task_id: data.task_id }])
     setPickTask('')
+  }
+  async function createAndPlace(e) {
+    e.preventDefault()
+    const title = newTitle.trim()
+    const mins = parseInt(pickMinutes, 10)
+    const wsId = newWs || workspaces[0]?.id
+    if (!title || !wsId || !Number.isFinite(mins) || mins <= 0) return
+    setError('')
+    const t = await supabase.from('tasks').insert({ title, workspace_id: wsId, due_date: date })
+      .select('id, title, workspace_id, due_date, status, ' + RC).single()
+    if (t.error) { setError(t.error.message); return }
+    setTasks([t.data, ...tasks])
+    const b = await supabase.from('plan_blocks').insert({ task_id: t.data.id, plan_date: date, planned_minutes: mins })
+      .select('id, task_id, planned_minutes').single()
+    if (b.error) { setError('สร้างงานแล้ว แต่วางลงแผนไม่สำเร็จ: ' + b.error.message); return }
+    setBlocks([...blocks, b.data])
+    setAllBlocks([...allBlocks, { id: b.data.id, task_id: b.data.task_id }])
+    setNewTitle('')
   }
   async function removeBlock(block) {
     setError('')
@@ -932,6 +952,15 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
             <input className="input mins" type="number" min="5" step="5" value={pickMinutes} onChange={(e) => setPickMinutes(e.target.value)} aria-label="นาที" title="นาที" />
             <span className="sub">นาที</span>
             <button className="btn" type="submit" disabled={!pickTask}>วางงาน</button>
+          </form>
+          <form className="card row" onSubmit={createAndPlace}>
+            <input className="input grow" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="หรือสร้างงานใหม่แล้ววางเลย" maxLength={200} aria-label="ชื่องานใหม่" />
+            <select className="input" value={newWs || workspaces[0]?.id || ''} onChange={(e) => setNewWs(e.target.value)} aria-label="Workspace">
+              {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
+            </select>
+            <input className="input mins" type="number" min="5" step="5" value={pickMinutes} onChange={(e) => setPickMinutes(e.target.value)} aria-label="นาที" title="นาที" />
+            <span className="sub">นาที</span>
+            <button className="btn" type="submit" disabled={!newTitle.trim()}>สร้างและวาง</button>
           </form>
 
           {blocks.length === 0 && <div className="empty">ยังไม่ได้วางงานในวันที่ {formatDate(date)} เลือกงานจากช่องด้านบนได้เลย</div>}
@@ -1288,6 +1317,9 @@ function Home({ goDay }) {
   const [settings, setSettings] = useState({})
   const [filter, setFilter] = useState([])
   const [pop, setPop] = useState(null)
+  const [qaTitle, setQaTitle] = useState('')
+  const [qaWs, setQaWs] = useState('')
+  const [qaMin, setQaMin] = useState('60')
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
 
@@ -1430,6 +1462,21 @@ function Home({ goDay }) {
     )
   }
 
+  async function quickAdd(e) {
+    e.preventDefault()
+    const title = qaTitle.trim()
+    const mins = parseInt(qaMin, 10)
+    const wsId = qaWs || workspaces[0]?.id
+    if (!title || !wsId || !Number.isFinite(mins) || mins <= 0) return
+    setError('')
+    const t = await supabase.from('tasks').insert({ title, workspace_id: wsId, due_date: pop.d })
+      .select('id, title, workspace_id, due_date, status, created_at, ' + RC).single()
+    if (t.error) { setError(t.error.message); return }
+    setTasks([...tasks, t.data])
+    setQaTitle('')
+    const b = await supabase.from('plan_blocks').insert({ task_id: t.data.id, plan_date: pop.d, planned_minutes: mins })
+    if (b.error) setError('สร้างงานแล้ว แต่วางลงแผนไม่สำเร็จ: ' + b.error.message)
+  }
   const popList = pop ? shown.filter((t) => t.status !== 'done' && t.due_date === pop.d) : []
   const popDone = pop ? shown.filter((t) => t.status === 'done' && t.due_date === pop.d) : []
   const popRest = pop ? !!settings[pop.d]?.rest : false
@@ -1487,6 +1534,15 @@ function Home({ goDay }) {
                       ))}
                     </details>
                   )}
+                  <form className="row" style={{ marginTop: 8 }} onSubmit={quickAdd}>
+                    <input className="input grow" value={qaTitle} onChange={(e) => setQaTitle(e.target.value)} placeholder="เพิ่มงานในวันนี้" maxLength={200} aria-label="ชื่องานใหม่" />
+                    <select className="input" value={qaWs || workspaces[0]?.id || ''} onChange={(e) => setQaWs(e.target.value)} aria-label="Workspace">
+                      {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
+                    </select>
+                    <input className="input mins" type="number" min="5" step="5" value={qaMin} onChange={(e) => setQaMin(e.target.value)} aria-label="นาที" title="นาที" />
+                    <span className="sub">นาที</span>
+                    <button className="btn" type="submit" disabled={!qaTitle.trim()}>เพิ่ม</button>
+                  </form>
                   <button className="btn soft" style={{ marginTop: 8, width: '100%' }} onClick={() => goDay(pop.d)}>เปิดแผนของวันนี้</button>
                 </div>
               </>
