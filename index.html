@@ -186,7 +186,7 @@ const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
 
 const { useEffect, useState } = React
 const DEFAULT_CAPACITY = 360
-const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned'
+const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned, occ_date'
 const UNIT_TH = { day: 'วัน', week: 'สัปดาห์', month: 'เดือน' }
 
 // ---------- helpers ----------
@@ -253,7 +253,7 @@ function stepDate(s, every, unit, k) {
 // ติ๊กเสร็จ/ยกเลิกเสร็จ; ถ้าเป็นงาน "ซ้ำเมื่อติ๊กเสร็จ" จะสร้างรอบถัดไปให้ (ครั้งเดียวต่องาน)
 async function setDone(task, done) {
   const { data, error } = await supabase.from('tasks')
-    .update({ status: done ? 'done' : 'todo', completed_at: done ? new Date().toISOString() : null })
+    .update({ status: done ? 'done' : 'todo', completed_at: done ? new Date().toISOString() : null, ...(done && !task.due_date ? { due_date: todayStr() } : {}) })
     .eq('id', task.id).select('*').single()
   if (error) return { error }
   if (!(done && task.recur_mode === 'on_complete' && !task.recur_spawned && task.recur_unit)) return { data }
@@ -273,22 +273,22 @@ async function setDone(task, done) {
 async function fillSeries() {
   try {
     const { data, error } = await supabase.from('tasks')
-      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor')
+      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until')
       .eq('recur_mode', 'fixed').not('series_id', 'is', null)
     if (error || !data) return
     const seen = {}
     const rows = []
-    const limit = addDays(todayStr(), 30)
+    const limit = addDays(todayStr(), 60)
     for (const r of data) {
       if (seen[r.series_id] || !r.recur_anchor || !r.recur_unit) continue
       seen[r.series_id] = true
       for (let k = 0; k < 400; k++) {
         const d = stepDate(r.recur_anchor, r.recur_every, r.recur_unit, k)
-        if (d > limit) break
-        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
+        if (d > limit || (r.recur_until && d > r.recur_until)) break
+        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
       }
     }
-    if (rows.length) await supabase.from('tasks').upsert(rows, { onConflict: 'series_id,due_date', ignoreDuplicates: true })
+    if (rows.length) await supabase.from('tasks').upsert(rows, { onConflict: 'series_id,occ_date', ignoreDuplicates: true })
   } catch (e) { /* เงียบไว้ ไม่ให้แอปล้ม */ }
 }
 
@@ -396,8 +396,39 @@ function Tasks() {
     setTasks([...(r.created ? [r.created] : []), ...tasks.map((t) => (t.id === task.id ? r.data : t))])
   }
 
-  async function updateTask(task, fields) {
+  async function updateFuture(task, f) {
+    const sid = task.series_id
+    const occ = task.occ_date || task.due_date
+    const moved = !!f.due_date && f.due_date !== task.due_date
+    const info = {}
+    if (f.title !== task.title) info.title = f.title
+    if (f.workspace_id !== task.workspace_id) info.workspace_id = f.workspace_id
+    const open = '(done,cancelled)'
+    if (!moved) {
+      if (Object.keys(info).length) {
+        const r = await supabase.from('tasks').update(info).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open)
+        if (r.error) { setError(r.error.message); return false }
+      }
+    } else {
+      const r1 = await supabase.from('tasks').update({ recur_until: addDays(occ, -1) }).eq('series_id', sid)
+      const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open)
+      const r3 = await supabase.from('tasks').insert({
+        title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
+        recur_every: task.recur_every, recur_unit: task.recur_unit, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
+      })
+      const bad = r1.error || r2.error || r3.error
+      if (bad) { setError(bad.message); return false }
+      await fillSeries()
+    }
+    const re = await supabase.from('tasks').select(COLS).neq('status', 'cancelled').order('created_at', { ascending: false })
+    if (re.error) { setError(re.error.message); return false }
+    setTasks(re.data)
+    return true
+  }
+
+  async function updateTask(task, fields, scope) {
     setError('')
+    if (scope === 'future' && task.series_id && task.recur_mode === 'fixed') return updateFuture(task, fields)
     const { data, error } = await supabase.from('tasks').update(fields).eq('id', task.id).select(COLS).single()
     if (error) { setError(error.message); return false }
     setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
@@ -444,8 +475,7 @@ function Tasks() {
         <input className="input" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} title="วันที่กำหนดส่ง (ไม่บังคับ)" aria-label="วันที่กำหนดส่ง (ไม่บังคับ)" />
         <select className="input" value={recMode} onChange={(e) => setRecMode(e.target.value)} aria-label="การทำซ้ำ">
           <option value="none">ไม่ซ้ำ</option>
-          <option value="on_complete">ซ้ำเมื่อติ๊กเสร็จ</option>
-          <option value="fixed">ซ้ำตามกำหนด (สร้างล่วงหน้า 30 วัน)</option>
+          <option value="fixed">ซ้ำอัตโนมัติ (ลงปฏิทินล่วงหน้า)</option>
         </select>
         {recMode !== 'none' && (
           <>
@@ -494,6 +524,8 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
   const [draft, setDraft] = useState(task.title)
   const [draftDate, setDraftDate] = useState(task.due_date || '')
   const [draftWs, setDraftWs] = useState(task.workspace_id)
+  const [asking, setAsking] = useState(false)
+  const isSeries = !!task.series_id && task.recur_mode === 'fixed'
 
   function startEdit() {
     setDraft(task.title)
@@ -501,15 +533,17 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
     setDraftWs(task.workspace_id)
     setEditing(true)
   }
-  async function save() {
+  async function save(scope) {
     const clean = draft.trim()
     const newDate = draftDate || null
     const unchanged = clean === task.title && newDate === (task.due_date || null) && draftWs === task.workspace_id
     if (!clean || unchanged) { cancel(); return }
-    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs })
-    if (ok) setEditing(false)
+    if (isSeries && !scope) { setAsking(true); return }
+    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs }, scope || 'one')
+    if (ok) { setAsking(false); setEditing(false) }
   }
   function cancel() {
+    setAsking(false)
     setDraft(task.title)
     setDraftDate(task.due_date || '')
     setDraftWs(task.workspace_id)
@@ -527,7 +561,14 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
           <select className="input" value={draftWs} onChange={(e) => setDraftWs(e.target.value)} title="ย้ายไป Workspace" aria-label="Workspace">
             {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
           </select>
-          <button className="btn" onClick={save}>บันทึก</button>
+          {asking ? (
+            <>
+              <button className="btn" onClick={() => save('one')}>เฉพาะรอบนี้</button>
+              <button className="btn" onClick={() => save('future')}>รอบนี้และรอบต่อไปทั้งหมด</button>
+            </>
+          ) : (
+            <button className="btn" onClick={() => save()}>บันทึก</button>
+          )}
           <button className="btn soft" onClick={cancel}>ยกเลิก</button>
         </>
       ) : (
