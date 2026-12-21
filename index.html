@@ -186,7 +186,7 @@ const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
 
 const { useEffect, useState } = React
 const DEFAULT_CAPACITY = 360
-const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned, occ_date'
+const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned, occ_date, recur_minutes'
 const UNIT_TH = { day: 'วัน', week: 'สัปดาห์', month: 'เดือน' }
 
 // ---------- helpers ----------
@@ -273,7 +273,7 @@ async function setDone(task, done) {
 async function fillSeries() {
   try {
     const { data, error } = await supabase.from('tasks')
-      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until')
+      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until, recur_minutes')
       .eq('recur_mode', 'fixed').not('series_id', 'is', null)
     if (error || !data) return
     const seen = {}
@@ -285,11 +285,25 @@ async function fillSeries() {
       for (let k = 0; k < 400; k++) {
         const d = stepDate(r.recur_anchor, r.recur_every, r.recur_unit, k)
         if (d > limit || (r.recur_until && d > r.recur_until)) break
-        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
+        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_minutes: r.recur_minutes || 30, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
       }
     }
     if (rows.length) await supabase.from('tasks').upsert(rows, { onConflict: 'series_id,occ_date', ignoreDuplicates: true })
   } catch (e) { /* เงียบไว้ ไม่ให้แอปล้ม */ }
+}
+
+// วางรอบของงานซ้ำลงแผนรายวันให้เอง (รอบที่ยังไม่เสร็จ ตั้งแต่วันนี้เป็นต้นไป และยังไม่มีบล็อก)
+async function syncSeriesBlocks() {
+  try {
+    const t = await supabase.from('tasks').select('id, due_date, recur_minutes')
+      .eq('recur_mode', 'fixed').not('series_id', 'is', null).not('status', 'in', '(done,cancelled)').gte('due_date', todayStr())
+    if (t.error || !t.data || !t.data.length) return
+    const b = await supabase.from('plan_blocks').select('task_id')
+    if (b.error) return
+    const has = new Set(b.data.map((x) => x.task_id))
+    const rows = t.data.filter((x) => !has.has(x.id)).map((x) => ({ task_id: x.id, plan_date: x.due_date, planned_minutes: x.recur_minutes || 30 }))
+    if (rows.length) await supabase.from('plan_blocks').insert(rows)
+  } catch (e) { /* เงียบไว้ */ }
 }
 
 // ---------- Login ----------
@@ -334,6 +348,7 @@ function Tasks() {
   const [recMode, setRecMode] = useState('none')
   const [recEvery, setRecEvery] = useState('1')
   const [recUnit, setRecUnit] = useState('week')
+  const [recMin, setRecMin] = useState('30')
   const [filterId, setFilterId] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -368,6 +383,7 @@ function Tasks() {
       fields.recur_mode = recMode
       fields.recur_every = Math.min(99, Math.max(1, parseInt(recEvery, 10) || 1))
       fields.recur_unit = recUnit
+      fields.recur_minutes = Math.min(1440, Math.max(5, parseInt(recMin, 10) || 30))
     }
     if (recMode === 'fixed') {
       fields.due_date = dueDate || todayStr()
@@ -379,6 +395,7 @@ function Tasks() {
     let list = [data, ...tasks]
     if (recMode === 'fixed') {
       await fillSeries()
+      await syncSeriesBlocks()
       const re = await supabase.from('tasks').select(COLS).neq('status', 'cancelled').order('created_at', { ascending: false })
       if (!re.error) list = re.data
     }
@@ -411,14 +428,17 @@ function Tasks() {
       }
     } else {
       const r1 = await supabase.from('tasks').update({ recur_until: addDays(occ, -1) }).eq('series_id', sid)
-      const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open)
+      const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
       const r3 = await supabase.from('tasks').insert({
         title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
-        recur_every: task.recur_every, recur_unit: task.recur_unit, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
+        recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: task.recur_minutes || 30, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
       })
       const bad = r1.error || r2.error || r3.error
       if (bad) { setError(bad.message); return false }
+      const cids = (r2.data || []).map((x) => x.id)
+      if (cids.length) await supabase.from('plan_blocks').delete().in('task_id', cids)
       await fillSeries()
+      await syncSeriesBlocks()
     }
     const re = await supabase.from('tasks').select(COLS).neq('status', 'cancelled').order('created_at', { ascending: false })
     if (re.error) { setError(re.error.message); return false }
@@ -431,6 +451,9 @@ function Tasks() {
     if (scope === 'future' && task.series_id && task.recur_mode === 'fixed') return updateFuture(task, fields)
     const { data, error } = await supabase.from('tasks').update(fields).eq('id', task.id).select(COLS).single()
     if (error) { setError(error.message); return false }
+    if (task.series_id && fields.due_date && fields.due_date !== task.due_date) {
+      await supabase.from('plan_blocks').update({ plan_date: fields.due_date }).eq('task_id', task.id)
+    }
     setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
     return true
   }
@@ -447,6 +470,7 @@ function Tasks() {
       if (r1.error || r2.error) setError((r1.error || r2.error).message)
       else gone = gone.concat((r1.data || []).map((x) => x.id))
     }
+    await supabase.from('plan_blocks').delete().in('task_id', gone)
     setTasks(tasks.filter((t) => !gone.includes(t.id)))
   }
 
@@ -484,6 +508,9 @@ function Tasks() {
             <select className="input" value={recUnit} onChange={(e) => setRecUnit(e.target.value)} aria-label="หน่วย">
               <option value="day">วัน</option><option value="week">สัปดาห์</option><option value="month">เดือน</option>
             </select>
+            <span className="sub">ใช้เวลา</span>
+            <input className="input mins" type="number" min="5" max="1440" value={recMin} onChange={(e) => setRecMin(e.target.value)} aria-label="นาทีต่อรอบ" />
+            <span className="sub">นาที/รอบ</span>
           </>
         )}
         <button className="btn" type="submit" disabled={saving || !title.trim()}>{saving ? 'กำลังเพิ่ม…' : 'เพิ่มงาน'}</button>
@@ -835,7 +862,7 @@ function DayView({ date, setDate, workspaces, tasks, onToggleTask }) {
   const taskOf = (id) => tasks.find((t) => t.id === id)
   const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
   const placedIds = new Set(allBlocks.map((x) => x.task_id))
-  const openTasks = tasks.filter((t) => t.status !== 'done' && !placedIds.has(t.id))
+  const openTasks = tasks.filter((t) => t.status !== 'done' && !placedIds.has(t.id) && !(t.series_id && t.recur_mode === 'fixed'))
   const planned = blocks.reduce((s, b) => s + b.planned_minutes, 0)
   const doneMin = blocks.reduce((s, b) => s + (taskOf(b.task_id)?.status === 'done' ? b.planned_minutes : 0), 0)
   const over = planned > capacity
@@ -1499,7 +1526,7 @@ function App() {
   const uid = session ? session.user.id : null
   useEffect(() => {
     if (!uid) { setFilled(false); return }
-    fillSeries().finally(() => setFilled(true))
+    fillSeries().then(syncSeriesBlocks).finally(() => setFilled(true))
   }, [uid])
 
   if (checking) return <div className="wrap sub">กำลังโหลด...</div>
