@@ -112,6 +112,8 @@ button,input,select{font:inherit;color:inherit}
 .login p{margin:0;text-align:center;color:var(--muted)}
 @media (prefers-reduced-motion: reduce){*{transition:none !important}}
 @media (max-width:480px){.item{flex-wrap:wrap}.item .icon-btn{order:2}.item .meta{order:3;justify-content:flex-start;flex-basis:100%;padding-left:36px}.datebar .input{order:5;flex:1 1 100%}.datebar .btn{order:6}}
+.tabs button{min-width:0}
+@media(max-width:480px){.tabs button{padding:8px 4px;font-size:13px}}
 .tabs.sm{display:inline-flex;margin:0;padding:3px}
 .tabs.sm button{padding:5px 16px;font-size:14px}
 .datebar .label{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -1573,6 +1575,99 @@ function Home({ goDay }) {
 }
 
 // ---------- App ----------
+// ---------- Canneticz (M6) ----------
+function readMoved() { try { return JSON.parse(localStorage.getItem('cz_moved')) || {} } catch (e) { return {} } }
+
+async function syncCanneticz() {
+  const feed = await supabase.functions.invoke('canneticz-feed')
+  if (feed.error || !feed.data || !feed.data.events) return { error: 'ดึงข้อมูลจาก Canneticz ไม่ได้' }
+  const res = await supabase.from('tasks').select('id, title, due_date, status, external_key').not('external_key', 'is', null)
+  if (res.error) return { error: res.error.message }
+  const byKey = {}
+  res.data.forEach((t) => { byKey[t.external_key] = t })
+  const moved = readMoved()
+  for (const e of feed.data.events) {
+    const t = byKey[e.key]
+    if (!t || t.status !== 'todo') continue
+    const patch = {}
+    if (t.due_date !== e.date) { patch.due_date = e.date; if (t.due_date) moved[e.key] = t.due_date }
+    if (t.title !== e.title) patch.title = e.title
+    if (e.type === 'stask' && e.done) { patch.status = 'done'; patch.completed_at = new Date().toISOString() }
+    if (!Object.keys(patch).length) continue
+    const up = await supabase.from('tasks').update(patch).eq('id', t.id)
+    if (up.error) return { error: up.error.message }
+    Object.assign(t, patch)
+  }
+  try { localStorage.setItem('cz_moved', JSON.stringify(moved)) } catch (e) {}
+  return { events: feed.data.events, byKey, moved }
+}
+
+function Canneticz() {
+  const [state, setState] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function load() {
+    const r = await syncCanneticz()
+    if (r.error) setError(r.error); else setState(r)
+  }
+  useEffect(() => { load() }, [])
+
+  async function follow(e, on) {
+    setBusy(true); setError('')
+    const t = state.byKey[e.key]
+    let r
+    if (t) {
+      r = await supabase.from('tasks').update(on ? { status: 'todo', completed_at: null, due_date: e.date, title: e.title } : { status: 'cancelled' }).eq('id', t.id)
+    } else {
+      const ws = await supabase.from('workspaces').select('id').ilike('name', 'canneticz%').limit(1)
+      r = ws.error || !ws.data.length
+        ? { error: { message: 'ไม่พบ Workspace Canneticz' } }
+        : await supabase.from('tasks').insert({ title: e.title, workspace_id: ws.data[0].id, due_date: e.date, external_key: e.key })
+    }
+    if (r.error) setError(r.error.message)
+    await load()
+    setBusy(false)
+  }
+
+  if (!state) return error ? <div className="error">{error}</div> : <div className="sub">กำลังโหลด...</div>
+
+  const isOn = (k) => !!state.byKey[k] && state.byKey[k].status !== 'cancelled'
+  const from = addDays(todayStr(), -14)
+  const keys = new Set(state.events.map((e) => e.key))
+  const lost = Object.values(state.byKey)
+    .filter((t) => t.status !== 'cancelled' && !keys.has(t.external_key))
+    .map((t) => ({ key: t.external_key, title: t.title, date: t.due_date, lost: true }))
+  const rows = state.events
+    .filter((e) => isOn(e.key) || (!e.done && (e.type === 'stask' || e.date >= from)))
+    .concat(lost)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)))
+
+  return (
+    <div>
+      {error && <div className="error">{error}</div>}
+      <p className="sub">เปิดสวิตช์เฉพาะรายการที่อยากให้ขึ้นในปฏิทินของคุณ</p>
+      {!rows.length && <div className="empty">ยังไม่มีรายการ</div>}
+      <ul className="list">
+        {rows.map((e) => (
+          <li className="item" key={e.key}>
+            <span className="title">{e.title}</span>
+            <div className="meta">
+              <span className={'chip ' + (e.date < todayStr() ? 'late' : 'due')}>{shortDate(e.date)}</span>
+              {state.moved[e.key] && isOn(e.key) && <span className="chip late">เลื่อนจาก {shortDate(state.moved[e.key])}</span>}
+              {e.lost && <span className="chip late">ไม่พบใน Canneticz แล้ว</span>}
+              <label className="switch">
+                <input type="checkbox" aria-label={'ติดตาม ' + e.title} disabled={busy} checked={isOn(e.key)} onChange={(ev) => follow(e, ev.target.checked)} />
+                <span className="track"></span>
+              </label>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 function App() {
   const [session, setSession] = useState(null)
   const [checking, setChecking] = useState(true)
@@ -1590,7 +1685,9 @@ function App() {
   const uid = session ? session.user.id : null
   useEffect(() => {
     if (!uid) { setFilled(false); return }
-    fillSeries().then(syncSeriesBlocks).finally(() => setFilled(true))
+    fillSeries().then(syncSeriesBlocks)
+      .then(() => Promise.race([syncCanneticz(), new Promise((r) => setTimeout(r, 4000))]))
+      .catch(() => {}).finally(() => setFilled(true))
   }, [uid])
 
   if (checking) return <div className="wrap sub">กำลังโหลด...</div>
@@ -1612,8 +1709,9 @@ function App() {
         <button role="tab" aria-selected={tab === 'tasks'} onClick={() => setTab('tasks')}>งาน</button>
         <button role="tab" aria-selected={tab === 'planner'} onClick={() => { setPlanStart(null); setTab('planner') }}>แผนงาน</button>
         <button role="tab" aria-selected={tab === 'inbox'} onClick={() => setTab('inbox')}>Inbox</button>
+        <button role="tab" aria-selected={tab === 'cz'} onClick={() => setTab('cz')}>Canneticz</button>
       </div>
-      {tab === 'home' ? <Home goDay={goDay} /> : tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner key={planStart ? planStart.date : 'p'} start={planStart} /> : <Inbox />}
+      {tab === 'home' ? <Home goDay={goDay} /> : tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner key={planStart ? planStart.date : 'p'} start={planStart} /> : tab === 'cz' ? <Canneticz /> : <Inbox />}
     </div>
   )
 }
