@@ -188,7 +188,7 @@ const supabase = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY)
 
 const { useEffect, useState } = React
 const DEFAULT_CAPACITY = 360
-const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned, occ_date, recur_minutes'
+const RC = 'recur_mode, recur_every, recur_unit, series_id, recur_anchor, recur_spawned, occ_date, recur_minutes, start_time, remind_minutes'
 const UNIT_TH = { day: 'วัน', week: 'สัปดาห์', month: 'เดือน' }
 
 // ---------- helpers ----------
@@ -275,7 +275,7 @@ async function setDone(task, done) {
 async function fillSeries() {
   try {
     const { data, error } = await supabase.from('tasks')
-      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until, recur_minutes')
+      .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until, recur_minutes, start_time, remind_minutes')
       .eq('recur_mode', 'fixed').not('series_id', 'is', null)
     if (error || !data) return
     const seen = {}
@@ -287,7 +287,7 @@ async function fillSeries() {
       for (let k = 0; k < 400; k++) {
         const d = stepDate(r.recur_anchor, r.recur_every, r.recur_unit, k)
         if (d > limit || (r.recur_until && d > r.recur_until)) break
-        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_minutes: r.recur_minutes || 30, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
+        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_minutes: r.recur_minutes || 30, start_time: r.start_time, remind_minutes: r.remind_minutes, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
       }
     }
     if (rows.length) await supabase.from('tasks').upsert(rows, { onConflict: 'series_id,occ_date', ignoreDuplicates: true })
@@ -351,6 +351,9 @@ function Tasks() {
   const [recEvery, setRecEvery] = useState('1')
   const [recUnit, setRecUnit] = useState('week')
   const [recMin, setRecMin] = useState('30')
+  const [startAt, setStartAt] = useState('')
+  const [remind, setRemind] = useState(null)
+  const [formKey, setFormKey] = useState(0)
   const [filterId, setFilterId] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -380,7 +383,7 @@ function Tasks() {
     if (!clean || !workspaceId) return
     setSaving(true)
     setError('')
-    const fields = { title: clean, workspace_id: workspaceId, due_date: dueDate || null }
+    const fields = { title: clean, workspace_id: workspaceId, due_date: dueDate || null, start_time: startAt || null, remind_minutes: remind }
     if (recMode !== 'none') {
       fields.recur_mode = recMode
       fields.recur_every = Math.min(99, Math.max(1, parseInt(recEvery, 10) || 1))
@@ -406,6 +409,9 @@ function Tasks() {
     setTitle('')
     setDueDate('')
     setRecMode('none')
+    setStartAt('')
+    setRemind(null)
+    setFormKey((k) => k + 1)
   }
 
   async function toggleDone(task) {
@@ -421,6 +427,8 @@ function Tasks() {
     const moved = !!f.due_date && f.due_date !== task.due_date
     const info = {}
     if (f.title !== task.title) info.title = f.title
+    if (f.start_time !== (task.start_time ? task.start_time.slice(0, 5) : null)) info.start_time = f.start_time
+    if (f.remind_minutes !== (task.remind_minutes || null)) info.remind_minutes = f.remind_minutes
     if (f.workspace_id !== task.workspace_id) info.workspace_id = f.workspace_id
     const open = '(done,cancelled)'
     if (!moved) {
@@ -433,7 +441,7 @@ function Tasks() {
       const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
       const r3 = await supabase.from('tasks').insert({
         title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
-        recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: task.recur_minutes || 30, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
+        recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: task.recur_minutes || 30, start_time: f.start_time, remind_minutes: f.remind_minutes, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
       })
       const bad = r1.error || r2.error || r3.error
       if (bad) { setError(bad.message); return false }
@@ -515,6 +523,9 @@ function Tasks() {
             <span className="sub">นาที/รอบ</span>
           </>
         )}
+        <span className="sub">เวลาเริ่ม</span>
+        <input className="input" type="time" value={startAt} onChange={(e) => setStartAt(e.target.value)} aria-label="เวลาเริ่ม" />
+        <RemindPicker key={formKey} value={remind} onChange={setRemind} />
         <button className="btn" type="submit" disabled={saving || !title.trim()}>{saving ? 'กำลังเพิ่ม…' : 'เพิ่มงาน'}</button>
       </form>
 
@@ -546,6 +557,32 @@ function Tasks() {
   )
 }
 
+function RemindPicker({ value, onChange }) {
+  const presets = [10, 60, 1440, 4320]
+  const unitOf = (v) => (v && v % 1440 === 0 ? 1440 : v && v % 60 === 0 ? 60 : 1)
+  const [custom, setCustom] = useState(!!value && !presets.includes(value))
+  const [unit, setUnit] = useState(unitOf(value) === 1 && !value ? 60 : unitOf(value))
+  const [num, setNum] = useState(value ? String(value / unitOf(value)) : '2')
+  const send = (n, u) => onChange(Math.min(525600, Math.max(1, parseInt(n, 10) || 1)) * u)
+  return (
+    <>
+      <select className="input" aria-label="การแจ้งเตือน" value={custom ? 'c' : value || ''}
+        onChange={(e) => { const v = e.target.value; setCustom(v === 'c'); if (v === 'c') send(num, unit); else onChange(v ? Number(v) : null) }}>
+        <option value="">ไม่เตือน</option><option value="10">เตือนก่อน 10 นาที</option><option value="60">เตือนก่อน 1 ชม.</option>
+        <option value="1440">เตือนก่อน 1 วัน</option><option value="4320">เตือนก่อน 3 วัน</option><option value="c">กำหนดเอง</option>
+      </select>
+      {custom && (
+        <>
+          <input className="input mins" type="number" min="1" value={num} onChange={(e) => { setNum(e.target.value); send(e.target.value, unit) }} aria-label="เตือนก่อนเท่าไร" />
+          <select className="input" value={unit} onChange={(e) => { const u = Number(e.target.value); setUnit(u); send(num, u) }} aria-label="หน่วยการเตือน">
+            <option value="1">นาที</option><option value="60">ชั่วโมง</option><option value="1440">วัน</option>
+          </select>
+        </>
+      )}
+    </>
+  )
+}
+
 function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDelete }) {
   const isDone = task.status === 'done'
   const isOverdue = !isDone && !!task.due_date && task.due_date < today
@@ -554,21 +591,26 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
   const [draftDate, setDraftDate] = useState(task.due_date || '')
   const [draftWs, setDraftWs] = useState(task.workspace_id)
   const [asking, setAsking] = useState(false)
+  const [draftTime, setDraftTime] = useState('')
+  const [draftRemind, setDraftRemind] = useState(null)
   const isSeries = !!task.series_id && task.recur_mode === 'fixed'
 
   function startEdit() {
     setDraft(task.title)
     setDraftDate(task.due_date || '')
     setDraftWs(task.workspace_id)
+    setDraftTime(task.start_time ? task.start_time.slice(0, 5) : '')
+    setDraftRemind(task.remind_minutes || null)
     setEditing(true)
   }
   async function save(scope) {
     const clean = draft.trim()
     const newDate = draftDate || null
     const unchanged = clean === task.title && newDate === (task.due_date || null) && draftWs === task.workspace_id
+      && draftTime === (task.start_time || '').slice(0, 5) && draftRemind === (task.remind_minutes || null)
     if (!clean || unchanged) { cancel(); return }
     if (isSeries && !scope) { setAsking(true); return }
-    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs }, scope || 'one')
+    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs, start_time: draftTime || null, remind_minutes: draftRemind }, scope || 'one')
     if (ok) { setAsking(false); setEditing(false) }
   }
   function cancel() {
@@ -590,6 +632,8 @@ function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDel
           <select className="input" value={draftWs} onChange={(e) => setDraftWs(e.target.value)} title="ย้ายไป Workspace" aria-label="Workspace">
             {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
           </select>
+          <input className="input" type="time" value={draftTime} onChange={(e) => setDraftTime(e.target.value)} aria-label="เวลาเริ่ม" />
+          <RemindPicker value={draftRemind} onChange={setDraftRemind} />
           {asking ? (
             <>
               <button className="btn" onClick={() => save('one')}>เฉพาะรอบนี้</button>
@@ -671,19 +715,26 @@ function buildIcs(blocks, tasks, workspaces, startTime) {
     const t = tasks.find((x) => x.id === b.task_id)
     const ws = t ? workspaces.find((w) => w.id === t.workspace_id)?.name ?? '' : ''
     const [y, m, d] = b.plan_date.split('-').map(Number)
-    const startMin = cursor[b.plan_date] ?? sh * 60 + sm
+    const fixed = t && t.start_time ? t.start_time.split(':').map(Number) : null
+    const allDay = b.noBlock && !fixed
+    const startMin = fixed ? fixed[0] * 60 + fixed[1] : cursor[b.plan_date] ?? sh * 60 + sm
     const start = new Date(y, m - 1, d, 0, startMin)
     const end = new Date(y, m - 1, d, 0, startMin + b.planned_minutes)
-    cursor[b.plan_date] = startMin + b.planned_minutes
+    if (!fixed && !allDay) cursor[b.plan_date] = startMin + b.planned_minutes
     const title = (t && t.status === 'done' ? '✓ ' : '') + (t ? t.title : 'งาน')
+    const day = (x) => icsLocal(x).slice(0, 8)
+    const rm = t && t.remind_minutes
+    // งานทั้งวัน: เตือน 09:00 ของวันก่อนหน้าตามจำนวนวัน (น้อยกว่า 1 วัน = 09:00 วันนั้น)
+    const trigger = !allDay ? `-PT${rm}M` : rm >= 1440 ? `-PT${Math.floor(rm / 1440) * 1440 - 540}M` : 'PT9H'
     lines.push(
       'BEGIN:VEVENT',
       `UID:${b.id}@phun-os`,
       `DTSTAMP:${stamp}`,
-      `DTSTART:${icsLocal(start)}`,
-      `DTEND:${icsLocal(end)}`,
+      allDay ? `DTSTART;VALUE=DATE:${day(start)}` : `DTSTART:${icsLocal(start)}`,
+      allDay ? `DTEND;VALUE=DATE:${day(new Date(y, m - 1, d + 1))}` : `DTEND:${icsLocal(end)}`,
       `SUMMARY:${icsEscape(title)}`,
       `DESCRIPTION:${icsEscape([ws, `${b.planned_minutes} นาที`, 'จาก PHUN OS'].filter(Boolean).join(' · '))}`,
+      ...(rm ? ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEscape(title)}`, `TRIGGER:${trigger}`, 'END:VALARM'] : []),
       'END:VEVENT'
     )
   }
@@ -715,7 +766,7 @@ function Planner({ start }) {
     async function load() {
       const [ws, tk] = await Promise.all([
         supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
-        supabase.from('tasks').select('id, title, workspace_id, due_date, status, ' + RC).neq('status', 'cancelled').order('created_at', { ascending: false }),
+        supabase.from('tasks').select('id, title, workspace_id, due_date, status, external_key, ' + RC).neq('status', 'cancelled').order('created_at', { ascending: false }),
       ])
       if (ws.error || tk.error) { setError((ws.error || tk.error).message); return }
       setWorkspaces(ws.data)
@@ -1082,7 +1133,10 @@ function MonthView({ date, setDate, workspaces, tasks, openDay }) {
   const totalCap = monthInfo.reduce((s, r) => s + (r.rest ? 0 : r.cap), 0)
   const restCount = monthInfo.filter((r) => r.rest).length
   const monthBlocks = blocks.filter((b) => b.plan_date.slice(0, 7) === monthKey)
-  const exportBlocks = monthBlocks.filter((b) => taskOf(b.task_id)?.status !== 'done')
+  const planned = new Set(blocks.map((b) => b.task_id))
+  const exportBlocks = monthBlocks.filter((b) => taskOf(b.task_id)?.status !== 'done').concat(
+    tasks.filter((t) => t.status === 'todo' && !planned.has(t.id) && t.due_date && t.due_date.slice(0, 7) === monthKey && (t.start_time || t.remind_minutes || t.external_key))
+      .map((t) => ({ id: t.id, task_id: t.id, plan_date: t.due_date, planned_minutes: t.recur_minutes || 30, noBlock: true })))
 
   function exportIcs() {
     const text = buildIcs(exportBlocks, tasks, workspaces, startTime)
@@ -1602,6 +1656,29 @@ async function syncCanneticz() {
   return { events: feed.data.events, byKey, moved }
 }
 
+function groupCz(rows, byKey) {
+  const today = todayStr()
+  const week = addDays(today, 7)
+  const late = [], now = [], soon = [], months = {}, past = []
+  for (const e of rows) {
+    const t = byKey[e.key]
+    const date = String(e.date)
+    if (e.done || (t && t.status === 'done')) past.push(e)
+    else if (date < today) (e.type === 'stask' || (t && t.status === 'todo') ? late : past).push(e)
+    else if (date === today) now.push(e)
+    else if (date <= week) soon.push(e)
+    else (months[date.slice(0, 7)] = months[date.slice(0, 7)] || []).push(e)
+  }
+  const monthName = (k) => new Date(k + '-01T00:00').toLocaleDateString('th-TH', { month: 'long', year: 'numeric' })
+  return [
+    { name: 'เลยกำหนด', items: late, open: true },
+    { name: 'วันนี้', items: now, open: true },
+    { name: '7 วันข้างหน้า', items: soon, open: true },
+    ...Object.keys(months).sort().map((k) => ({ name: monthName(k), items: months[k] })),
+    { name: 'ผ่านไปแล้ว / เสร็จแล้ว', items: past },
+  ].filter((g) => g.items.length)
+}
+
 function Canneticz() {
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -1648,8 +1725,11 @@ function Canneticz() {
       {error && <div className="error">{error}</div>}
       <p className="sub">เปิดสวิตช์เฉพาะรายการที่อยากให้ขึ้นในปฏิทินของคุณ</p>
       {!rows.length && <div className="empty">ยังไม่มีรายการ</div>}
-      <ul className="list">
-        {rows.map((e) => (
+      {groupCz(rows, state.byKey).map((g) => (
+        <details key={g.name} open={g.open} style={{ marginTop: 12 }}>
+          <summary className="section-title" style={{ cursor: 'pointer' }}>{g.name} ({g.items.length})</summary>
+          <ul className="list">
+            {g.items.map((e) => (
           <li className="item" key={e.key}>
             <span className="title">{e.title}</span>
             <div className="meta">
@@ -1662,8 +1742,10 @@ function Canneticz() {
               </label>
             </div>
           </li>
-        ))}
-      </ul>
+            ))}
+          </ul>
+        </details>
+      ))}
     </div>
   )
 }
