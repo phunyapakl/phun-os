@@ -79,6 +79,17 @@
   - **เพิ่มงานเร็ว:** กดวันในปฏิทินหน้าแรก → ป๊อปอัปมีแถวเพิ่มงาน (ชื่อ/Workspace/นาที) สร้างงานที่มีกำหนดวันนั้นและวางลงแผนทันที; หน้าแผนรายวันมีแถว "สร้างงานใหม่แล้ววางเลย" (รอทดสอบ)
   - **ปฏิทิน:** สัปดาห์เริ่มวันอาทิตย์ (หน้าแรก + ปฏิทินรายเดือนในแผนงาน); งานที่วางแผนแล้วแสดงในวันที่วาง ส่วนงานที่ยังไม่ได้วางแสดงตามวันกำหนดส่ง (รอทดสอบ)
   - **Schema:** เพิ่มคอลัมน์ใน `tasks`: `recur_mode` (none/on_complete/fixed), `recur_every`, `recur_unit` (day/week/month), `series_id`, `recur_anchor`, `recur_spawned`, `occ_date`, `recur_until`, `recur_minutes` + unique index `tasks_series_occ_uniq (series_id, occ_date)` + trigger `tasks_occ_date_bi` (ตั้ง occ_date = due_date ตอนสร้างรอบ) ไม่มีตารางใหม่ RLS เดิมครอบคลุม
+- [x] **M6 (เขียนโค้ดและตั้งค่าแล้ว; สถานะการทดสอบ: ยังไม่ยืนยัน)** — แท็บ Canneticz
+  - Edge Function `canneticz-feed` ดึงรายการจาก Canneticz (อ่านอย่างเดียว) ตรวจผู้ใช้ที่ล็อกอินในโค้ด (verify_jwt ปิด) รับเรียกจากหน้าเว็บ phun-os
+  - ใช้ secret `CANNETICZ_FEED_URL`, `CANNETICZ_FEED_TOKEN` (เก็บใน Supabase Secrets ห้ามวางในแชท)
+  - เปิดสวิตช์ = สร้างงานใน Workspace Canneticz; ปิดสวิตช์ = status 'cancelled'
+  - ซิงก์ตอนเปิดแอป/แท็บ: อัปเดตชื่อและวันที่ของงานที่ติดตามและยังไม่เสร็จ แสดงป้าย "เลื่อนจาก" (จำไว้เฉพาะเครื่องนั้น) งานประเภท stask ที่เสร็จใน Canneticz จะถูกติ๊กเสร็จตาม
+  - Schema: `tasks.external_key` (migration `tasks_external_key`)
+- [ ] **M7 (migration แล้ว, โค้ดเสร็จ, รอ deploy และทดสอบ)** — เวลา/การเตือน + จัดกลุ่ม Canneticz
+  - `tasks` เพิ่ม `start_time`, `remind_minutes`
+  - ตั้งเวลาเริ่มและการเตือน (รวมกำหนดเอง) ในแท็บงาน; ไฟล์ .ics มี VALARM
+  - แท็บ Canneticz แบ่งกลุ่มแบบพับได้
+  - Android: ยังไม่ทำ
 - [ ] PWA
 
 ### นอกขอบเขต v1 (ทำทีหลัง)
