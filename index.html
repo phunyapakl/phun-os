@@ -72,6 +72,20 @@ button,input,select{font:inherit;color:inherit}
 .c0{background:var(--c0-bg);color:var(--c0-fg)} .c1{background:var(--c1-bg);color:var(--c1-fg)} .c2{background:var(--c2-bg);color:var(--c2-fg)} .c3{background:var(--c3-bg);color:var(--c3-fg)} .c4{background:var(--c4-bg);color:var(--c4-fg)}
 .chip.due{background:var(--surface-2);color:var(--muted)}
 .chip.edit-min{border:1.5px solid var(--line);cursor:pointer;padding:6px 12px;font-family:inherit;font-size:13px}
+.title-btn{border:0;background:none;padding:4px 0;text-align:left;cursor:pointer;color:inherit;font:inherit}
+.title-btn span{color:var(--muted);font-size:13px}
+.item.done .title-btn,.hc-line.done .title-btn{text-decoration:line-through}
+.sheet-back{position:fixed;inset:0;z-index:20;background:rgba(20,16,40,.55);display:flex;align-items:center;justify-content:center;padding:12px}
+.sheet{width:100%;max-width:460px;max-height:100%;overflow-y:auto;background:var(--surface);border-radius:20px;padding:16px;box-shadow:var(--shadow)}
+.sheet-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.sheet-head h2{font-size:19px}
+.fields{display:flex;flex-direction:column;gap:12px}
+.fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+.fields label .input{width:100%;font-size:16px;color:var(--ink);min-height:44px}
+.fields .input:disabled{opacity:.55}
+.plan-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
+.plan-row > .btn,.plan-row > .sub{grid-column:1/-1;justify-self:start}
+@media(max-width:480px){.sheet-back{align-items:flex-end;padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px))}}
 .chip.late{background:var(--bad-bg);color:var(--bad-fg)}
 .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .item{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:16px;padding:12px 12px 12px 14px;box-shadow:var(--shadow)}
@@ -339,6 +353,225 @@ function Login() {
   )
 }
 
+// ---------- หน้าต่างแก้ไขงาน (ใช้ร่วมกันทุกหน้า) ----------
+const EditCtx = React.createContext({ openEdit: () => {}, rev: 0 })
+
+function TaskTitle({ task }) {
+  const { openEdit } = React.useContext(EditCtx)
+  return <button type="button" className="title title-btn" onClick={() => openEdit(task.id)}>{task.title} <span aria-hidden="true">✎</span></button>
+}
+
+// แก้งานซ้ำ "รอบนี้และรอบต่อไปทั้งหมด"
+async function updateFuture(task, f, minutes) {
+  const sid = task.series_id
+  const occ = task.occ_date || task.due_date
+  const moved = !!f.due_date && f.due_date !== task.due_date
+  const open = '(done,cancelled)'
+  if (!moved) {
+    const info = {}
+    if (f.title !== task.title) info.title = f.title
+    if (f.start_time !== (task.start_time ? task.start_time.slice(0, 5) : null)) info.start_time = f.start_time
+    if (f.remind_minutes !== (task.remind_minutes || null)) info.remind_minutes = f.remind_minutes
+    if (f.workspace_id !== task.workspace_id) info.workspace_id = f.workspace_id
+    if (minutes) info.recur_minutes = minutes
+    if (!Object.keys(info).length) return null
+    const r = await supabase.from('tasks').update(info).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
+    if (r.error) return r.error
+    if (minutes && r.data.length) {
+      const b = await supabase.from('plan_blocks').update({ planned_minutes: minutes }).in('task_id', r.data.map((x) => x.id))
+      if (b.error) return b.error
+    }
+    return null
+  }
+  const r1 = await supabase.from('tasks').update({ recur_until: addDays(occ, -1) }).eq('series_id', sid)
+  if (r1.error) return r1.error
+  const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
+  if (r2.error) return r2.error
+  const r3 = await supabase.from('tasks').insert({
+    title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
+    recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: minutes || task.recur_minutes || 30, start_time: f.start_time, remind_minutes: f.remind_minutes, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
+  })
+  if (r3.error) return r3.error
+  const cids = r2.data.map((x) => x.id)
+  if (cids.length) {
+    const d = await supabase.from('plan_blocks').delete().in('task_id', cids)
+    if (d.error) return d.error
+  }
+  await fillSeries()
+  await syncSeriesBlocks()
+  return null
+}
+
+function TaskEditor({ id, onClose, onChanged }) {
+  const [task, setTask] = useState(null)
+  const [workspaces, setWorkspaces] = useState([])
+  const [f, setF] = useState(null)
+  const [plans, setPlans] = useState([]) // [{ id, date, mins, oldDate, oldMins }]
+  const [asking, setAsking] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    async function load() {
+      const [ws, tk, bl] = await Promise.all([
+        supabase.from('workspaces').select('id, name').eq('is_archived', false).order('sort_order'),
+        supabase.from('tasks').select('id, title, status, workspace_id, due_date, external_key, ' + RC).eq('id', id).single(),
+        supabase.from('plan_blocks').select('id, plan_date, planned_minutes').eq('task_id', id).order('plan_date'),
+      ])
+      const bad = ws.error || tk.error || bl.error
+      if (bad) { setError(bad.message); return }
+      const t = tk.data
+      setWorkspaces(ws.data)
+      setTask(t)
+      setF({ title: t.title, workspace_id: t.workspace_id, due_date: t.due_date || '', start_time: (t.start_time || '').slice(0, 5), remind_minutes: t.remind_minutes || null })
+      const list = bl.data.map((b) => ({ id: b.id, date: b.plan_date, mins: String(b.planned_minutes), oldDate: b.plan_date, oldMins: b.planned_minutes }))
+      setPlans(list.length || t.external_key ? list : [{ id: null, date: '', mins: String(t.recur_minutes || 60) }])
+    }
+    load()
+  }, [id])
+
+  useEffect(() => {
+    const h = (e) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('keydown', h)
+    return () => window.removeEventListener('keydown', h)
+  }, [])
+
+  const isSeries = !!task && !!task.series_id && task.recur_mode === 'fixed'
+  const synced = !!task && !!task.external_key
+  const set = (patch) => { setAsking(false); setF({ ...f, ...patch }) }
+  const setPlan = (i, patch) => { setAsking(false); setPlans(plans.map((p, k) => (k === i ? { ...p, ...patch } : p))) }
+  // เปลี่ยนกำหนดส่ง: ถ้าวันที่จะทำเป็นวันเดียวกันอยู่ ให้ขยับตาม
+  function setDue(v) {
+    if (v && f.due_date) setPlans(plans.map((p) => (p.date === f.due_date ? { ...p, date: v } : p)))
+    set({ due_date: v })
+  }
+
+  async function save(e, scope) {
+    if (e) e.preventDefault()
+    const title = f.title.trim()
+    if (!title) { setError('ชื่องานว่างไม่ได้'); return }
+    for (const p of plans) {
+      const n = Number(p.mins)
+      if (p.date && !(Number.isInteger(n) && n >= 1 && n <= 1440)) { setError('เวลาต้องเป็น 1–1440 นาที'); return }
+    }
+    const next = { title, workspace_id: f.workspace_id, due_date: f.due_date || null, start_time: f.start_time || null, remind_minutes: f.remind_minutes }
+    if (isSeries && !next.due_date) { setError('งานซ้ำต้องมีวันกำหนดส่ง'); return }
+    const changed = title !== task.title || next.workspace_id !== task.workspace_id || next.due_date !== (task.due_date || null)
+      || (next.start_time || '') !== (task.start_time || '').slice(0, 5) || next.remind_minutes !== (task.remind_minutes || null)
+    const newMins = plans[0] && plans[0].date && Number(plans[0].mins) !== plans[0].oldMins ? Number(plans[0].mins) : null
+    if (isSeries && task.status !== 'done' && (changed || newMins) && !scope) { setAsking(true); return }
+    setError('')
+
+    // เตือนก่อนย้ายงานไปวันพัก
+    for (const p of plans) {
+      if (!p.date || p.date === p.oldDate) continue
+      const st = await supabase.from('day_settings').select('is_rest_day').eq('plan_date', p.date).maybeSingle()
+      if (st.error) { setError(st.error.message); return }
+      if (st.data?.is_rest_day && !window.confirm(`วันที่ ${formatDate(p.date)} ตั้งเป็นวันพักไว้ วางงานวันนั้นจริงไหม`)) return
+    }
+
+    setBusy(true)
+    const fail = (err) => { setBusy(false); setError(err.message); onChanged() }
+    // ย้ายวันแบบทั้งซีรีส์ = รอบเดิมถูกแทนด้วยซีรีส์ใหม่ ไม่ต้องแก้บล็อกเดิม
+    const replaced = scope === 'future' && next.due_date !== task.due_date
+    if (changed || (scope === 'future' && newMins)) {
+      if (scope === 'future') {
+        const err = await updateFuture(task, next, newMins)
+        if (err) return fail(err)
+      } else {
+        const r = await supabase.from('tasks').update(next).eq('id', task.id)
+        if (r.error) return fail(r.error)
+      }
+    }
+    if (!replaced) {
+      for (const p of plans) {
+        const fields = { plan_date: p.date, planned_minutes: Number(p.mins) }
+        let r = null
+        if (p.id && !p.date) r = await supabase.from('plan_blocks').delete().eq('id', p.id)
+        else if (p.id && (p.date !== p.oldDate || fields.planned_minutes !== p.oldMins)) r = await supabase.from('plan_blocks').update(fields).eq('id', p.id)
+        else if (!p.id && p.date) r = await supabase.from('plan_blocks').insert({ task_id: task.id, ...fields })
+        if (r && r.error) return fail(r.error)
+      }
+    }
+    onChanged()
+    onClose()
+  }
+
+  async function remove() {
+    if (!window.confirm(`ลบงาน "${task.title}" ?`)) return
+    const stop = isSeries && window.confirm('งานนี้ตั้งซ้ำตามกำหนดไว้ หยุดการซ้ำด้วยไหม?\nตกลง = ลบรอบที่ยังไม่ถึงทั้งหมดและหยุดซ้ำ\nยกเลิก = ลบเฉพาะรอบนี้')
+    setBusy(true)
+    const fail = (err) => { setBusy(false); setError(err.message); onChanged() }
+    const r = await supabase.from('tasks').update({ status: 'cancelled' }).eq('id', task.id)
+    if (r.error) return fail(r.error)
+    let gone = [task.id]
+    if (stop) {
+      const r1 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', task.series_id).not('status', 'in', '(done,cancelled)').gte('due_date', todayStr()).select('id')
+      if (r1.error) return fail(r1.error)
+      const r2 = await supabase.from('tasks').update({ recur_mode: 'none' }).eq('series_id', task.series_id)
+      if (r2.error) return fail(r2.error)
+      gone = gone.concat(r1.data.map((x) => x.id))
+    }
+    const d = await supabase.from('plan_blocks').delete().in('task_id', gone)
+    if (d.error) return fail(d.error)
+    onChanged()
+    onClose()
+  }
+
+  return (
+    <div className="sheet-back" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-label="แก้ไขงาน">
+        <div className="sheet-head"><h2>แก้ไขงาน</h2><button type="button" className="icon-btn" onClick={onClose} aria-label="ปิด"><Icon name="close" /></button></div>
+        {error && <div className="error">{error}</div>}
+        {!f ? (!error && <p className="sub">กำลังโหลด…</p>) : (
+          <form className="fields" onSubmit={(e) => save(e)}>
+            {synced && <div className="sub">งานนี้ซิงก์จาก Canneticz ชื่อและวันที่ต้องแก้ที่ Canneticz</div>}
+            <label>ชื่องาน
+              <input className="input" value={f.title} disabled={synced} maxLength={1000} onChange={(e) => set({ title: e.target.value })} />
+            </label>
+            <label>Workspace
+              <select className="input" value={f.workspace_id} disabled={synced} onChange={(e) => set({ workspace_id: e.target.value })}>
+                {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
+              </select>
+            </label>
+            <label>กำหนดส่ง
+              <input className="input" type="date" value={f.due_date} disabled={synced} onChange={(e) => setDue(e.target.value)} />
+            </label>
+            {plans.map((p, i) => (
+              <div key={p.id || 'new'} className="plan-row">
+                <label>วันที่จะทำ
+                  <input className="input" type="date" value={p.date} onChange={(e) => setPlan(i, { date: e.target.value })} />
+                </label>
+                <label>ใช้เวลา (นาที)
+                  <input className="input" type="number" inputMode="numeric" min="1" max="1440" value={p.mins} onChange={(e) => setPlan(i, { mins: e.target.value })} />
+                </label>
+                {p.id && p.date && !isSeries && <button type="button" className="btn soft" onClick={() => setPlan(i, { date: '' })}>เอาออกจากแผน</button>}
+                {!p.date && <span className="sub">ยังไม่ได้วางในแผน (เลือกวันถ้าต้องการวาง)</span>}
+              </div>
+            ))}
+            <label>เวลาเริ่ม
+              <input className="input" type="time" value={f.start_time} onChange={(e) => set({ start_time: e.target.value })} />
+            </label>
+            <div className="row"><RemindPicker value={f.remind_minutes} onChange={(v) => set({ remind_minutes: v })} /></div>
+            <div className="row" style={{ marginTop: 4 }}>
+              {asking ? (
+                <>
+                  <button type="button" className="btn" disabled={busy} onClick={() => save(null, 'one')}>เฉพาะรอบนี้</button>
+                  <button type="button" className="btn" disabled={busy} onClick={() => save(null, 'future')}>รอบนี้และรอบต่อไปทั้งหมด</button>
+                </>
+              ) : (
+                <button className="btn" type="submit" disabled={busy}>{busy ? 'กำลังบันทึก…' : 'บันทึก'}</button>
+              )}
+              <button type="button" className="btn soft" disabled={busy} onClick={onClose}>ยกเลิก</button>
+              {!synced && <button type="button" className="icon-btn danger" style={{ marginLeft: 'auto' }} disabled={busy} onClick={remove} aria-label="ลบงาน"><Icon name="trash" /></button>}
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  )
+}
+
 // ---------- Tasks (M1) ----------
 const COLS = 'id, title, status, workspace_id, created_at, due_date, ' + RC
 
@@ -359,6 +592,7 @@ function Tasks() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const { openEdit, rev } = React.useContext(EditCtx)
 
   useEffect(() => {
     async function load() {
@@ -371,12 +605,12 @@ function Tasks() {
       } else {
         setWorkspaces(ws.data)
         setTasks(tk.data)
-        if (ws.data.length > 0) setWorkspaceId(ws.data[0].id)
+        if (ws.data.length > 0) setWorkspaceId((v) => v || ws.data[0].id)
       }
       setLoading(false)
     }
     load()
-  }, [])
+  }, [rev])
 
   async function addTask(e) {
     e.preventDefault()
@@ -422,69 +656,6 @@ function Tasks() {
     setTasks([...(r.created ? [r.created] : []), ...tasks.map((t) => (t.id === task.id ? r.data : t))])
   }
 
-  async function updateFuture(task, f) {
-    const sid = task.series_id
-    const occ = task.occ_date || task.due_date
-    const moved = !!f.due_date && f.due_date !== task.due_date
-    const info = {}
-    if (f.title !== task.title) info.title = f.title
-    if (f.start_time !== (task.start_time ? task.start_time.slice(0, 5) : null)) info.start_time = f.start_time
-    if (f.remind_minutes !== (task.remind_minutes || null)) info.remind_minutes = f.remind_minutes
-    if (f.workspace_id !== task.workspace_id) info.workspace_id = f.workspace_id
-    const open = '(done,cancelled)'
-    if (!moved) {
-      if (Object.keys(info).length) {
-        const r = await supabase.from('tasks').update(info).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open)
-        if (r.error) { setError(r.error.message); return false }
-      }
-    } else {
-      const r1 = await supabase.from('tasks').update({ recur_until: addDays(occ, -1) }).eq('series_id', sid)
-      const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
-      const r3 = await supabase.from('tasks').insert({
-        title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
-        recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: task.recur_minutes || 30, start_time: f.start_time, remind_minutes: f.remind_minutes, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
-      })
-      const bad = r1.error || r2.error || r3.error
-      if (bad) { setError(bad.message); return false }
-      const cids = (r2.data || []).map((x) => x.id)
-      if (cids.length) await supabase.from('plan_blocks').delete().in('task_id', cids)
-      await fillSeries()
-      await syncSeriesBlocks()
-    }
-    const re = await supabase.from('tasks').select(COLS).neq('status', 'cancelled').order('created_at', { ascending: false })
-    if (re.error) { setError(re.error.message); return false }
-    setTasks(re.data)
-    return true
-  }
-
-  async function updateTask(task, fields, scope) {
-    setError('')
-    if (scope === 'future' && task.series_id && task.recur_mode === 'fixed') return updateFuture(task, fields)
-    const { data, error } = await supabase.from('tasks').update(fields).eq('id', task.id).select(COLS).single()
-    if (error) { setError(error.message); return false }
-    if (task.series_id && fields.due_date && fields.due_date !== task.due_date) {
-      await supabase.from('plan_blocks').update({ plan_date: fields.due_date }).eq('task_id', task.id)
-    }
-    setTasks(tasks.map((t) => (t.id === task.id ? data : t)))
-    return true
-  }
-
-  async function deleteTask(task) {
-    if (!window.confirm(`ลบงาน "${task.title}" ?`)) return
-    setError('')
-    const { error } = await supabase.from('tasks').update({ status: 'cancelled' }).eq('id', task.id)
-    if (error) { setError(error.message); return }
-    let gone = [task.id]
-    if (task.series_id && task.recur_mode === 'fixed' && window.confirm('งานนี้ตั้งซ้ำตามกำหนดไว้ หยุดการซ้ำด้วยไหม?\nตกลง = ลบรอบที่ยังไม่ถึงทั้งหมดและหยุดซ้ำ\nยกเลิก = ลบเฉพาะรอบนี้')) {
-      const r1 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', task.series_id).not('status', 'in', '(done,cancelled)').gte('due_date', todayStr()).select('id')
-      const r2 = await supabase.from('tasks').update({ recur_mode: 'none' }).eq('series_id', task.series_id)
-      if (r1.error || r2.error) setError((r1.error || r2.error).message)
-      else gone = gone.concat((r1.data || []).map((x) => x.id))
-    }
-    await supabase.from('plan_blocks').delete().in('task_id', gone)
-    setTasks(tasks.filter((t) => !gone.includes(t.id)))
-  }
-
   const today = todayStr()
   const nameOf = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
   const visible = filterId ? tasks.filter((t) => t.workspace_id === filterId) : tasks
@@ -493,7 +664,7 @@ function Tasks() {
 
   if (loading) return <p className="sub">กำลังโหลด…</p>
 
-  const rowProps = { today, workspaces, onToggle: toggleDone, onUpdate: updateTask, onDelete: deleteTask }
+  const rowProps = { today, workspaces, onToggle: toggleDone, onEdit: openEdit }
 
   return (
     <div>
@@ -584,81 +755,20 @@ function RemindPicker({ value, onChange }) {
   )
 }
 
-function TaskRow({ task, workspace, workspaces, today, onToggle, onUpdate, onDelete }) {
+function TaskRow({ task, workspace, workspaces, today, onToggle, onEdit }) {
   const isDone = task.status === 'done'
   const isOverdue = !isDone && !!task.due_date && task.due_date < today
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(task.title)
-  const [draftDate, setDraftDate] = useState(task.due_date || '')
-  const [draftWs, setDraftWs] = useState(task.workspace_id)
-  const [asking, setAsking] = useState(false)
-  const [draftTime, setDraftTime] = useState('')
-  const [draftRemind, setDraftRemind] = useState(null)
-  const isSeries = !!task.series_id && task.recur_mode === 'fixed'
-
-  function startEdit() {
-    setDraft(task.title)
-    setDraftDate(task.due_date || '')
-    setDraftWs(task.workspace_id)
-    setDraftTime(task.start_time ? task.start_time.slice(0, 5) : '')
-    setDraftRemind(task.remind_minutes || null)
-    setEditing(true)
-  }
-  async function save(scope) {
-    const clean = draft.trim()
-    const newDate = draftDate || null
-    const unchanged = clean === task.title && newDate === (task.due_date || null) && draftWs === task.workspace_id
-      && draftTime === (task.start_time || '').slice(0, 5) && draftRemind === (task.remind_minutes || null)
-    if (!clean || unchanged) { cancel(); return }
-    if (isSeries && !scope) { setAsking(true); return }
-    const ok = await onUpdate(task, { title: clean, due_date: newDate, workspace_id: draftWs, start_time: draftTime || null, remind_minutes: draftRemind }, scope || 'one')
-    if (ok) { setAsking(false); setEditing(false) }
-  }
-  function cancel() {
-    setAsking(false)
-    setDraft(task.title)
-    setDraftDate(task.due_date || '')
-    setDraftWs(task.workspace_id)
-    setEditing(false)
-  }
-
   return (
-    <li className={'item' + (isDone ? ' done' : '') + (editing ? ' editing' : '')}>
+    <li className={'item' + (isDone ? ' done' : '')}>
       <input className="check" type="checkbox" checked={isDone} onChange={() => onToggle(task)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
-      {editing ? (
-        <>
-          <input className="input grow" value={draft} onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') cancel() }} autoFocus aria-label="ชื่องาน" />
-          <input className="input" type="date" value={draftDate} onChange={(e) => setDraftDate(e.target.value)} title="วันที่กำหนดส่ง (ลบวันที่ = ไม่กำหนด)" aria-label="วันที่กำหนดส่ง" />
-          <select className="input" value={draftWs} onChange={(e) => setDraftWs(e.target.value)} title="ย้ายไป Workspace" aria-label="Workspace">
-            {workspaces.map((w) => (<option key={w.id} value={w.id}>{w.name}</option>))}
-          </select>
-          <input className="input" type="time" value={draftTime} onChange={(e) => setDraftTime(e.target.value)} aria-label="เวลาเริ่ม" />
-          <RemindPicker value={draftRemind} onChange={setDraftRemind} />
-          {asking ? (
-            <>
-              <button className="btn" onClick={() => save('one')}>เฉพาะรอบนี้</button>
-              <button className="btn" onClick={() => save('future')}>รอบนี้และรอบต่อไปทั้งหมด</button>
-            </>
-          ) : (
-            <button className="btn" onClick={() => save()}>บันทึก</button>
-          )}
-          <button className="btn soft" onClick={cancel}>ยกเลิก</button>
-        </>
-      ) : (
-        <>
-          <span className="title">{task.title}</span>
-          <span className="meta">
-            {task.due_date && (
-              <span className={'chip ' + (isOverdue ? 'late' : 'due')}>{isOverdue ? 'เลยกำหนด ' : 'ส่ง '}{formatDate(task.due_date)}</span>
-            )}
-            {task.recur_mode && task.recur_mode !== 'none' && <span className="chip due">🔁 ทุก {task.recur_every} {UNIT_TH[task.recur_unit]}</span>}
-            <span className={'chip ' + wsClass(workspaces, task.workspace_id)}>{workspace}</span>
-          </span>
-          <button className="icon-btn" onClick={startEdit} title="แก้ไข" aria-label="แก้ไข"><Icon name="edit" /></button>
-          <button className="icon-btn danger" onClick={() => onDelete(task)} title="ลบ" aria-label="ลบ"><Icon name="trash" /></button>
-        </>
-      )}
+      <TaskTitle task={task} />
+      <span className="meta">
+        {task.due_date && (
+          <span className={'chip ' + (isOverdue ? 'late' : 'due')}>{isOverdue ? 'เลยกำหนด ' : 'ส่ง '}{formatDate(task.due_date)}</span>
+        )}
+        {task.recur_mode && task.recur_mode !== 'none' && <span className="chip due">🔁 ทุก {task.recur_every} {UNIT_TH[task.recur_unit]}</span>}
+        <span className={'chip ' + wsClass(workspaces, task.workspace_id)}>{workspace}</span>
+      </span>
     </li>
   )
 }
@@ -762,6 +872,7 @@ function Planner({ start }) {
   const [tasks, setTasks] = useState([])
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
+  const { rev } = React.useContext(EditCtx)
 
   useEffect(() => {
     async function load() {
@@ -775,7 +886,7 @@ function Planner({ start }) {
       setReady(true)
     }
     load()
-  }, [])
+  }, [rev])
 
   // ติ๊กเสร็จ/ยกเลิกจากหน้าแผน = เปลี่ยนสถานะงานจริง (เชื่อมกับหน้า "งาน")
   async function toggleTask(task) {
@@ -816,16 +927,15 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
   const [pickMinutes, setPickMinutes] = useState('60')
   const [newTitle, setNewTitle] = useState('')
   const [newWs, setNewWs] = useState('')
-  const [movingId, setMovingId] = useState(null)
-  const [moveDate, setMoveDate] = useState('')
-  const [minEdit, setMinEdit] = useState(null) // { id, value } บล็อกที่กำลังแก้นาที
+  const { openEdit, rev } = React.useContext(EditCtx)
+  const shownDate = React.useRef(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   useEffect(() => {
     let cancelled = false
     async function loadDay() {
-      setLoading(true)
+      setLoading(shownDate.current !== date)
       setError('')
       const [st, bl, all] = await Promise.all([
         supabase.from('day_settings').select('capacity_minutes, is_rest_day').eq('plan_date', date).maybeSingle(),
@@ -841,11 +951,12 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
       setHasSetting(!!st.data)
       setBlocks(bl.data)
       setAllBlocks(all.data)
+      shownDate.current = date
       setLoading(false)
     }
     loadDay()
     return () => { cancelled = true }
-  }, [date])
+  }, [date, rev])
 
   async function saveSetting(nextCapacity, nextRest) {
     setError('')
@@ -916,53 +1027,6 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
     setBlocks(blocks.filter((b) => b.id !== block.id))
     setAllBlocks(allBlocks.filter((b) => b.id !== block.id))
   }
-
-  function startMove(block) {
-    setMinEdit(null)
-    if (movingId === block.id) { setMovingId(null); return }
-    setMovingId(block.id)
-    setMoveDate(date < todayStr() ? todayStr() : addDays(date, 1))
-  }
-  async function moveBlock(block) {
-    if (!moveDate || moveDate === date) { setError('เลือกวันที่ใหม่ที่ไม่ใช่วันเดิม'); return }
-    setError('')
-    const st = await supabase.from('day_settings').select('is_rest_day').eq('plan_date', moveDate).maybeSingle()
-    if (st.error) { setError(st.error.message); return }
-    if (st.data?.is_rest_day && !window.confirm(`วันที่ ${formatDate(moveDate)} ตั้งเป็นวันพักไว้ ย้ายงานไปวางวันนั้นจริงไหม`)) return
-    const { error } = await supabase.from('plan_blocks').update({ plan_date: moveDate }).eq('id', block.id)
-    if (error) { setError(error.message); return }
-    setBlocks(blocks.filter((x) => x.id !== block.id))
-    setMovingId(null)
-  }
-
-  async function saveMinutes(e) {
-    e.preventDefault()
-    const mins = parseInt(minEdit.value, 10)
-    if (!Number.isFinite(mins) || mins < 1 || mins > 1440) { setError('เวลาต้องเป็น 1–1440 นาที'); return }
-    setError('')
-    const { error } = await supabase.from('plan_blocks').update({ planned_minutes: mins }).eq('id', minEdit.id)
-    if (error) { setError(error.message); return }
-    setBlocks(blocks.map((b) => (b.id === minEdit.id ? { ...b, planned_minutes: mins } : b)))
-    setMinEdit(null)
-  }
-  const minutesChip = (b) => (
-    <button type="button" className="chip due edit-min" aria-label={`แก้เวลา ${fmt(b.planned_minutes)}`}
-      onClick={() => { setMovingId(null); setMinEdit(minEdit?.id === b.id ? null : { id: b.id, value: String(b.planned_minutes) }) }}>
-      {fmt(b.planned_minutes)} ✎
-    </button>
-  )
-  const minutesForm = (b) => minEdit?.id === b.id && (
-    <li className="item">
-      <form className="row" onSubmit={saveMinutes}>
-        <span>ใช้เวลา</span>
-        <input className="input mins" type="number" inputMode="numeric" min="1" max="1440" value={minEdit.value} autoFocus
-          onChange={(e) => setMinEdit({ id: b.id, value: e.target.value })} aria-label="นาที" />
-        <span className="sub">นาที</span>
-        <button className="btn" type="submit">บันทึก</button>
-        <button className="btn soft" type="button" onClick={() => setMinEdit(null)}>ยกเลิก</button>
-      </form>
-    </li>
-  )
 
   const taskOf = (id) => tasks.find((t) => t.id === id)
   const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
@@ -1054,31 +1118,19 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
               const t = taskOf(b.task_id)
               const isDone = t?.status === 'done'
               return (
-                <React.Fragment key={b.id}>
-                <li className={'item' + (isDone ? ' done' : '')}>
+                <li key={b.id} className={'item' + (isDone ? ' done' : '')}>
                   {t ? (
                     <input className="check" type="checkbox" checked={isDone} onChange={() => onToggleTask(t)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
                   ) : (
                     <span style={{ width: 24, flex: 'none' }} />
                   )}
-                  <span className="title">{t ? t.title : '(งานนี้ถูกลบแล้ว)'}</span>
+                  {t ? <TaskTitle task={t} /> : <span className="title">(งานนี้ถูกลบแล้ว)</span>}
                   <span className="meta">
                     {t && <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>}
-                    {minutesChip(b)}
+                    {t ? <button type="button" className="chip due edit-min" onClick={() => openEdit(t.id)}>{fmt(b.planned_minutes)}</button> : <span className="chip due">{fmt(b.planned_minutes)}</span>}
                   </span>
-                  {t && !isDone && <button className="icon-btn" onClick={() => startMove(b)} title="ย้ายวัน" aria-label="ย้ายไปวันอื่น"><Icon name="cal" /></button>}
                   <button className="icon-btn danger" onClick={() => removeBlock(b)} title="เอาออกจากแผน" aria-label="เอาออกจากแผน"><Icon name="close" /></button>
                 </li>
-                {minutesForm(b)}
-                {movingId === b.id && (
-                  <li className="item">
-                    <span>ย้ายไปวันที่</span>
-                    <input className="input" type="date" value={moveDate} onChange={(e) => setMoveDate(e.target.value)} aria-label="วันที่ต้องการย้ายไป" />
-                    <button className="btn" onClick={() => moveBlock(b)}>ย้าย</button>
-                    <button className="btn soft" onClick={() => setMovingId(null)}>ยกเลิก</button>
-                  </li>
-                )}
-                </React.Fragment>
               )
             })}
           </ul>
@@ -1089,14 +1141,11 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
                 {doneBlocks.map((b) => {
                   const t = taskOf(b.task_id)
                   return (
-                    <React.Fragment key={b.id}>
-                    <li className="item done">
+                    <li key={b.id} className="item done">
                       <input className="check" type="checkbox" checked onChange={() => onToggleTask(t)} aria-label="ยกเลิกเสร็จ" />
-                      <span className="title">{t.title}</span>
-                      <span className="meta">{minutesChip(b)}</span>
+                      <TaskTitle task={t} />
+                      <span className="meta"><button type="button" className="chip due edit-min" onClick={() => openEdit(t.id)}>{fmt(b.planned_minutes)}</button></span>
                     </li>
-                    {minutesForm(b)}
-                    </React.Fragment>
                   )
                 })}
               </ul>
@@ -1110,6 +1159,7 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
 
 // ----- มุมมองรายเดือน (งานที่วางแผนไว้ + วันพัก/ปิดรับงาน) -----
 function MonthView({ date, setDate, workspaces, tasks, openDay }) {
+  const { rev } = React.useContext(EditCtx)
   const pad = (v) => String(v).padStart(2, '0')
   const [y, m] = date.split('-').map(Number)
   const monthKey = `${y}-${pad(m)}`
@@ -1148,7 +1198,7 @@ function MonthView({ date, setDate, workspaces, tasks, openDay }) {
     }
     load()
     return () => { cancelled = true }
-  }, [gridStart, gridEnd])
+  }, [gridStart, gridEnd, rev])
 
   function changeMonth(n) {
     const x = new Date(y, m - 1 + n, 1)
@@ -1455,6 +1505,7 @@ function Inbox() {
 
 // ---------- Home (หน้าแรก: ปฏิทิน + รายการงาน) ----------
 function Home({ goDay }) {
+  const { rev } = React.useContext(EditCtx)
   const t0 = todayStr().split('-').map(Number)
   const [ym, setYm] = useState([t0[0], t0[1] - 1])
   const [workspaces, setWorkspaces] = useState([])
@@ -1497,7 +1548,7 @@ function Home({ goDay }) {
       setReady(true)
     }
     load()
-  }, [])
+  }, [rev])
 
   useEffect(() => {
     let cancelled = false
@@ -1571,7 +1622,7 @@ function Home({ goDay }) {
     return (
       <li key={t.id} className={'item' + (isDone ? ' done' : '')}>
         <input className="check" type="checkbox" checked={isDone} onChange={() => toggleTask(t)} aria-label={isDone ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
-        <span className="title">{t.title}</span>
+        <TaskTitle task={t} />
         <span className="meta">
           {kind === 'late' && <span className="chip late">เลยกำหนด {formatDate(t.due_date)}</span>}
           {(kind === 'soon' || kind === 'done') && t.due_date && <span className="chip due">{shortDate(t.due_date)}</span>}
@@ -1672,7 +1723,7 @@ function Home({ goDay }) {
                   {popList.map((t) => (
                     <div key={t.id} className={'hc-line' + (t.status === 'done' ? ' done' : '')}>
                       <input className="check" type="checkbox" checked={t.status === 'done'} onChange={() => toggleTask(t)} aria-label={t.status === 'done' ? 'ยกเลิกเสร็จ' : 'ทำเสร็จแล้ว'} />
-                      <span className="title">{t.title}</span>
+                      <TaskTitle task={t} />
                       <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>
                     </div>
                   ))}
@@ -1682,7 +1733,7 @@ function Home({ goDay }) {
                       {popDone.map((t) => (
                         <div key={t.id} className="hc-line done">
                           <input className="check" type="checkbox" checked onChange={() => toggleTask(t)} aria-label="ยกเลิกเสร็จ" />
-                          <span className="title">{t.title}</span>
+                          <TaskTitle task={t} />
                         </div>
                       ))}
                     </details>
@@ -1772,12 +1823,13 @@ function Canneticz() {
   const [state, setState] = useState(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const { openEdit, rev } = React.useContext(EditCtx)
 
   async function load() {
     const r = await syncCanneticz()
     if (r.error) setError(r.error); else setState(r)
   }
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [rev])
 
   async function follow(e, on) {
     setBusy(true); setError('')
@@ -1820,7 +1872,7 @@ function Canneticz() {
           <ul className="list">
             {g.items.map((e) => (
           <li className="item" key={e.key}>
-            <span className="title">{e.title}</span>
+            {isOn(e.key) ? <TaskTitle task={{ id: state.byKey[e.key].id, title: e.title }} /> : <span className="title">{e.title}</span>}
             <div className="meta">
               <span className={'chip ' + (e.date < todayStr() ? 'late' : 'due')}>{shortDate(e.date)}</span>
               {state.moved[e.key] && isOn(e.key) && <span className="chip late">เลื่อนจาก {shortDate(state.moved[e.key])}</span>}
@@ -1845,6 +1897,8 @@ function App() {
   const [filled, setFilled] = useState(false)
   const [tab, setTab] = useState('home')
   const [planStart, setPlanStart] = useState(null)
+  const [editId, setEditId] = useState(null)
+  const [rev, setRev] = useState(0)
   function goDay(d) { setPlanStart({ date: d, view: 'day' }); setTab('planner') }
 
   useEffect(() => {
@@ -1866,6 +1920,7 @@ function App() {
   if (!filled) return <div className="wrap sub">กำลังโหลด...</div>
 
   return (
+    <EditCtx.Provider value={{ openEdit: setEditId, rev }}>
     <div className="wrap">
       {DEMO && <div className="demo">โหมดตัวอย่าง: ข้อมูลเป็นของจำลอง ไม่บันทึกจริง รีเฟรชหน้าแล้วกลับเป็นค่าเริ่มต้น</div>}
       <div className="top">
@@ -1883,7 +1938,9 @@ function App() {
         <button role="tab" aria-selected={tab === 'cz'} onClick={() => setTab('cz')}>Canneticz</button>
       </div>
       {tab === 'home' ? <Home goDay={goDay} /> : tab === 'tasks' ? <Tasks /> : tab === 'planner' ? <Planner key={planStart ? planStart.date : 'p'} start={planStart} /> : tab === 'cz' ? <Canneticz /> : <Inbox />}
+      {editId && <TaskEditor id={editId} onClose={() => setEditId(null)} onChanged={() => setRev((v) => v + 1)} />}
     </div>
+    </EditCtx.Provider>
   )
 }
 
