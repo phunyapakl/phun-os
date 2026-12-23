@@ -71,6 +71,7 @@ button,input,select{font:inherit;color:inherit}
 .chip{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:500;white-space:nowrap;background:var(--c4-bg);color:var(--c4-fg)}
 .c0{background:var(--c0-bg);color:var(--c0-fg)} .c1{background:var(--c1-bg);color:var(--c1-fg)} .c2{background:var(--c2-bg);color:var(--c2-fg)} .c3{background:var(--c3-bg);color:var(--c3-fg)} .c4{background:var(--c4-bg);color:var(--c4-fg)}
 .chip.due{background:var(--surface-2);color:var(--muted)}
+.chip.edit-min{border:1.5px solid var(--line);cursor:pointer;padding:6px 12px;font-family:inherit;font-size:13px}
 .chip.late{background:var(--bad-bg);color:var(--bad-fg)}
 .list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px}
 .item{display:flex;align-items:center;gap:12px;background:var(--surface);border-radius:16px;padding:12px 12px 12px 14px;box-shadow:var(--shadow)}
@@ -817,6 +818,7 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
   const [newWs, setNewWs] = useState('')
   const [movingId, setMovingId] = useState(null)
   const [moveDate, setMoveDate] = useState('')
+  const [minEdit, setMinEdit] = useState(null) // { id, value } บล็อกที่กำลังแก้นาที
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
@@ -916,6 +918,7 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
   }
 
   function startMove(block) {
+    setMinEdit(null)
     if (movingId === block.id) { setMovingId(null); return }
     setMovingId(block.id)
     setMoveDate(date < todayStr() ? todayStr() : addDays(date, 1))
@@ -931,6 +934,35 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
     setBlocks(blocks.filter((x) => x.id !== block.id))
     setMovingId(null)
   }
+
+  async function saveMinutes(e) {
+    e.preventDefault()
+    const mins = parseInt(minEdit.value, 10)
+    if (!Number.isFinite(mins) || mins < 1 || mins > 1440) { setError('เวลาต้องเป็น 1–1440 นาที'); return }
+    setError('')
+    const { error } = await supabase.from('plan_blocks').update({ planned_minutes: mins }).eq('id', minEdit.id)
+    if (error) { setError(error.message); return }
+    setBlocks(blocks.map((b) => (b.id === minEdit.id ? { ...b, planned_minutes: mins } : b)))
+    setMinEdit(null)
+  }
+  const minutesChip = (b) => (
+    <button type="button" className="chip due edit-min" aria-label={`แก้เวลา ${fmt(b.planned_minutes)}`}
+      onClick={() => { setMovingId(null); setMinEdit(minEdit?.id === b.id ? null : { id: b.id, value: String(b.planned_minutes) }) }}>
+      {fmt(b.planned_minutes)} ✎
+    </button>
+  )
+  const minutesForm = (b) => minEdit?.id === b.id && (
+    <li className="item">
+      <form className="row" onSubmit={saveMinutes}>
+        <span>ใช้เวลา</span>
+        <input className="input mins" type="number" inputMode="numeric" min="1" max="1440" value={minEdit.value} autoFocus
+          onChange={(e) => setMinEdit({ id: b.id, value: e.target.value })} aria-label="นาที" />
+        <span className="sub">นาที</span>
+        <button className="btn" type="submit">บันทึก</button>
+        <button className="btn soft" type="button" onClick={() => setMinEdit(null)}>ยกเลิก</button>
+      </form>
+    </li>
+  )
 
   const taskOf = (id) => tasks.find((t) => t.id === id)
   const wsName = (id) => workspaces.find((w) => w.id === id)?.name ?? ''
@@ -1032,11 +1064,12 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
                   <span className="title">{t ? t.title : '(งานนี้ถูกลบแล้ว)'}</span>
                   <span className="meta">
                     {t && <span className={'chip ' + wsClass(workspaces, t.workspace_id)}>{wsName(t.workspace_id)}</span>}
-                    <span className="chip due">{fmt(b.planned_minutes)}</span>
+                    {minutesChip(b)}
                   </span>
                   {t && !isDone && <button className="icon-btn" onClick={() => startMove(b)} title="ย้ายวัน" aria-label="ย้ายไปวันอื่น"><Icon name="cal" /></button>}
                   <button className="icon-btn danger" onClick={() => removeBlock(b)} title="เอาออกจากแผน" aria-label="เอาออกจากแผน"><Icon name="close" /></button>
                 </li>
+                {minutesForm(b)}
                 {movingId === b.id && (
                   <li className="item">
                     <span>ย้ายไปวันที่</span>
@@ -1056,11 +1089,14 @@ function DayView({ date, setDate, workspaces, tasks, setTasks, onToggleTask }) {
                 {doneBlocks.map((b) => {
                   const t = taskOf(b.task_id)
                   return (
-                    <li key={b.id} className="item done">
+                    <React.Fragment key={b.id}>
+                    <li className="item done">
                       <input className="check" type="checkbox" checked onChange={() => onToggleTask(t)} aria-label="ยกเลิกเสร็จ" />
                       <span className="title">{t.title}</span>
-                      <span className="meta"><span className="chip due">{fmt(b.planned_minutes)}</span></span>
+                      <span className="meta">{minutesChip(b)}</span>
                     </li>
+                    {minutesForm(b)}
+                    </React.Fragment>
                   )
                 })}
               </ul>
