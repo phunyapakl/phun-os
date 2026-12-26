@@ -83,6 +83,9 @@ button,input,select{font:inherit;color:inherit}
 .fields label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
 .fields label .input{width:100%;font-size:16px;color:var(--ink);min-height:44px}
 .fields .input:disabled{opacity:.55}
+.fields label,.plan-row > *{min-width:0}
+input[type=date].input,input[type=time].input{-webkit-appearance:none;appearance:none;max-width:100%;min-height:44px}
+.row input[type=date].input,.row input[type=time].input{min-width:140px}
 .plan-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:8px}
 .plan-row > .btn,.plan-row > .sub{grid-column:1/-1;justify-self:start}
 @media(max-width:480px){.sheet-back{align-items:flex-end;padding:8px 8px calc(8px + env(safe-area-inset-bottom,0px))}}
@@ -270,6 +273,22 @@ function stepDate(s, every, unit, k) {
   if (unit === 'month') return addMonthsStr(s, every * k)
   return addDays(s, (unit === 'week' ? 7 : 1) * every * k)
 }
+// ซ้ำนานแค่ไหน: '' = ตลอดไป, ตัวเลข = จำนวนเดือน, 'date' = ถึงวันที่เลือก
+function untilOf(start, span, date) {
+  if (span === 'date') return date || null
+  return span ? addDays(addMonthsStr(start, Number(span)), -1) : null
+}
+function SpanPicker({ span, date, onChange }) {
+  return (
+    <>
+      <select className="input" value={span} onChange={(e) => onChange(e.target.value, date)} aria-label="ซ้ำนานแค่ไหน">
+        <option value="">ซ้ำตลอดไป</option><option value="3">นาน 3 เดือน</option><option value="6">นาน 6 เดือน</option>
+        <option value="12">นาน 1 ปี</option><option value="date">ถึงวันที่...</option>
+      </select>
+      {span === 'date' && <input className="input" type="date" value={date} onChange={(e) => onChange(span, e.target.value)} aria-label="ซ้ำถึงวันที่" />}
+    </>
+  )
+}
 // ติ๊กเสร็จ/ยกเลิกเสร็จ; ถ้าเป็นงาน "ซ้ำเมื่อติ๊กเสร็จ" จะสร้างรอบถัดไปให้ (ครั้งเดียวต่องาน)
 async function setDone(task, done) {
   const { data, error } = await supabase.from('tasks')
@@ -294,18 +313,22 @@ async function fillSeries() {
   try {
     const { data, error } = await supabase.from('tasks')
       .select('title, workspace_id, series_id, recur_every, recur_unit, recur_anchor, recur_until, recur_minutes, start_time, remind_minutes')
-      .eq('recur_mode', 'fixed').not('series_id', 'is', null)
+      .eq('recur_mode', 'fixed').not('series_id', 'is', null).order('occ_date', { ascending: false })
     if (error || !data) return
     const seen = {}
     const rows = []
     const limit = addDays(todayStr(), 60)
+    const ends = {}
+    data.forEach((r) => { if (r.recur_until && (!ends[r.series_id] || r.recur_until < ends[r.series_id])) ends[r.series_id] = r.recur_until })
     for (const r of data) {
       if (seen[r.series_id] || !r.recur_anchor || !r.recur_unit) continue
       seen[r.series_id] = true
-      for (let k = 0; k < 400; k++) {
+      const until = ends[r.series_id] || null
+      for (let k = 0; k < 5000; k++) {
         const d = stepDate(r.recur_anchor, r.recur_every, r.recur_unit, k)
-        if (d > limit || (r.recur_until && d > r.recur_until)) break
-        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_minutes: r.recur_minutes || 30, start_time: r.start_time, remind_minutes: r.remind_minutes, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor })
+        if (d > limit || (until && d > until)) break
+        if (d < addDays(todayStr(), -60)) continue
+        rows.push({ title: r.title, workspace_id: r.workspace_id, due_date: d, occ_date: d, recur_minutes: r.recur_minutes || 30, start_time: r.start_time, remind_minutes: r.remind_minutes, recur_mode: 'fixed', recur_every: r.recur_every, recur_unit: r.recur_unit, series_id: r.series_id, recur_anchor: r.recur_anchor, recur_until: until })
       }
     }
     if (rows.length) await supabase.from('tasks').upsert(rows, { onConflict: 'series_id,occ_date', ignoreDuplicates: true })
@@ -318,9 +341,12 @@ async function syncSeriesBlocks() {
     const t = await supabase.from('tasks').select('id, due_date, recur_minutes')
       .eq('recur_mode', 'fixed').not('series_id', 'is', null).not('status', 'in', '(done,cancelled)').gte('due_date', todayStr())
     if (t.error || !t.data || !t.data.length) return
-    const b = await supabase.from('plan_blocks').select('task_id')
-    if (b.error) return
-    const has = new Set(b.data.map((x) => x.task_id))
+    const has = new Set()
+    for (let i = 0; i < t.data.length; i += 100) {
+      const b = await supabase.from('plan_blocks').select('task_id').in('task_id', t.data.slice(i, i + 100).map((x) => x.id))
+      if (b.error) return
+      b.data.forEach((x) => has.add(x.task_id))
+    }
     const rows = t.data.filter((x) => !has.has(x.id)).map((x) => ({ task_id: x.id, plan_date: x.due_date, planned_minutes: x.recur_minutes || 30 }))
     if (rows.length) await supabase.from('plan_blocks').insert(rows)
   } catch (e) { /* เงียบไว้ */ }
@@ -386,13 +412,16 @@ async function updateFuture(task, f, minutes) {
     }
     return null
   }
+  const old = await supabase.from('tasks').select('recur_until').eq('series_id', sid).not('recur_until', 'is', null).order('recur_until').limit(1)
+  if (old.error) return old.error
+  const end = old.data[0]?.recur_until || null
   const r1 = await supabase.from('tasks').update({ recur_until: addDays(occ, -1) }).eq('series_id', sid)
   if (r1.error) return r1.error
   const r2 = await supabase.from('tasks').update({ status: 'cancelled' }).eq('series_id', sid).gte('occ_date', occ).not('status', 'in', open).select('id')
   if (r2.error) return r2.error
   const r3 = await supabase.from('tasks').insert({
     title: f.title, workspace_id: f.workspace_id, due_date: f.due_date, recur_mode: 'fixed',
-    recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: minutes || task.recur_minutes || 30, start_time: f.start_time, remind_minutes: f.remind_minutes, series_id: crypto.randomUUID(), recur_anchor: f.due_date,
+    recur_every: task.recur_every, recur_unit: task.recur_unit, recur_minutes: minutes || task.recur_minutes || 30, start_time: f.start_time, remind_minutes: f.remind_minutes, series_id: crypto.randomUUID(), recur_anchor: f.due_date, recur_until: end && end >= f.due_date ? end : null,
   })
   if (r3.error) return r3.error
   const cids = r2.data.map((x) => x.id)
@@ -411,6 +440,7 @@ function TaskEditor({ id, onClose, onChanged }) {
   const [f, setF] = useState(null)
   const [plans, setPlans] = useState([]) // [{ id, date, mins, oldDate, oldMins }]
   const [asking, setAsking] = useState(false)
+  const [rep, setRep] = useState({ on: false, every: '1', unit: 'week', span: '', until: '' })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
 
@@ -441,6 +471,7 @@ function TaskEditor({ id, onClose, onChanged }) {
 
   const isSeries = !!task && !!task.series_id && task.recur_mode === 'fixed'
   const synced = !!task && !!task.external_key
+  const canRepeat = !!task && !isSeries && !synced && task.status !== 'done'
   const set = (patch) => { setAsking(false); setF({ ...f, ...patch }) }
   const setPlan = (i, patch) => { setAsking(false); setPlans(plans.map((p, k) => (k === i ? { ...p, ...patch } : p))) }
   // เปลี่ยนกำหนดส่ง: ถ้าวันที่จะทำเป็นวันเดียวกันอยู่ ให้ขยับตาม
@@ -459,6 +490,19 @@ function TaskEditor({ id, onClose, onChanged }) {
     }
     const next = { title, workspace_id: f.workspace_id, due_date: f.due_date || null, start_time: f.start_time || null, remind_minutes: f.remind_minutes }
     if (isSeries && !next.due_date) { setError('งานซ้ำต้องมีวันกำหนดส่ง'); return }
+    // เปลี่ยนงานธรรมดาให้เป็นงานซ้ำ
+    const startRepeat = canRepeat && rep.on
+    let repeat = {}
+    if (startRepeat) {
+      const every = Number(rep.every)
+      if (!(Number.isInteger(every) && every >= 1 && every <= 99)) { setError('ความถี่ต้องเป็น 1–99'); return }
+      const due = next.due_date || plans[0]?.date || todayStr()
+      if (due < todayStr()) { setError('จะตั้งทำซ้ำ ให้เลื่อนกำหนดส่งเป็นวันนี้หรือวันข้างหน้าก่อน'); return }
+      const mins = Math.min(1440, Math.max(1, parseInt(plans[0]?.mins, 10) || 30))
+      const until = untilOf(due, rep.span, rep.until)
+      if (rep.span === 'date' && !(until && until >= due)) { setError('เลือกวันสิ้นสุดที่ไม่ก่อนกำหนดส่ง'); return }
+      repeat = { recur_until: until, due_date: due, occ_date: due, recur_anchor: due, series_id: crypto.randomUUID(), recur_mode: 'fixed', recur_every: every, recur_unit: rep.unit, recur_minutes: mins }
+    }
     const changed = title !== task.title || next.workspace_id !== task.workspace_id || next.due_date !== (task.due_date || null)
       || (next.start_time || '') !== (task.start_time || '').slice(0, 5) || next.remind_minutes !== (task.remind_minutes || null)
     const newMins = plans[0] && plans[0].date && Number(plans[0].mins) !== plans[0].oldMins ? Number(plans[0].mins) : null
@@ -477,12 +521,12 @@ function TaskEditor({ id, onClose, onChanged }) {
     const fail = (err) => { setBusy(false); setError(err.message); onChanged() }
     // ย้ายวันแบบทั้งซีรีส์ = รอบเดิมถูกแทนด้วยซีรีส์ใหม่ ไม่ต้องแก้บล็อกเดิม
     const replaced = scope === 'future' && next.due_date !== task.due_date
-    if (changed || (scope === 'future' && newMins)) {
+    if (changed || startRepeat || (scope === 'future' && newMins)) {
       if (scope === 'future') {
         const err = await updateFuture(task, next, newMins)
         if (err) return fail(err)
       } else {
-        const r = await supabase.from('tasks').update(next).eq('id', task.id)
+        const r = await supabase.from('tasks').update({ ...next, ...repeat }).eq('id', task.id)
         if (r.error) return fail(r.error)
       }
     }
@@ -495,6 +539,10 @@ function TaskEditor({ id, onClose, onChanged }) {
         else if (!p.id && p.date) r = await supabase.from('plan_blocks').insert({ task_id: task.id, ...fields })
         if (r && r.error) return fail(r.error)
       }
+    }
+    if (startRepeat) {
+      await fillSeries()
+      await syncSeriesBlocks()
     }
     onChanged()
     onClose()
@@ -556,6 +604,25 @@ function TaskEditor({ id, onClose, onChanged }) {
               <input className="input" type="time" value={f.start_time} onChange={(e) => set({ start_time: e.target.value })} />
             </label>
             <div className="row"><RemindPicker value={f.remind_minutes} onChange={(v) => set({ remind_minutes: v })} /></div>
+            {canRepeat && (
+              <div className="row">
+                <select className="input" value={rep.on ? 'fixed' : 'none'} onChange={(e) => setRep({ ...rep, on: e.target.value === 'fixed' })} aria-label="การทำซ้ำ">
+                  <option value="none">{task.recur_mode === 'on_complete' ? 'ซ้ำเมื่อติ๊กเสร็จ (เดิม)' : 'ไม่ซ้ำ'}</option>
+                  <option value="fixed">ทำซ้ำอัตโนมัติ</option>
+                </select>
+                {rep.on && (
+                  <>
+                    <span className="sub">ทุก</span>
+                    <input className="input mins" type="number" inputMode="numeric" min="1" max="99" value={rep.every} onChange={(e) => setRep({ ...rep, every: e.target.value })} aria-label="ทุกกี่รอบ" />
+                    <select className="input" value={rep.unit} onChange={(e) => setRep({ ...rep, unit: e.target.value })} aria-label="หน่วย">
+                      <option value="day">วัน</option><option value="week">สัปดาห์</option><option value="month">เดือน</option>
+                    </select>
+                    <SpanPicker span={rep.span} date={rep.until} onChange={(span, until) => setRep({ ...rep, span, until })} />
+                  </>
+                )}
+              </div>
+            )}
+            {isSeries && <div className="sub">🔁 ซ้ำทุก {task.recur_every} {UNIT_TH[task.recur_unit]} (จะเปลี่ยนความถี่ ต้องลบชุดเดิมแล้วตั้งใหม่)</div>}
             <div className="row" style={{ marginTop: 4 }}>
               {asking ? (
                 <>
@@ -588,6 +655,7 @@ function Tasks() {
   const [recEvery, setRecEvery] = useState('1')
   const [recUnit, setRecUnit] = useState('week')
   const [recMin, setRecMin] = useState('30')
+  const [recEnd, setRecEnd] = useState({ span: '', until: '' })
   const [startAt, setStartAt] = useState('')
   const [remind, setRemind] = useState(null)
   const [formKey, setFormKey] = useState(0)
@@ -632,6 +700,8 @@ function Tasks() {
       fields.due_date = dueDate || todayStr()
       fields.series_id = crypto.randomUUID()
       fields.recur_anchor = fields.due_date
+      fields.recur_until = untilOf(fields.due_date, recEnd.span, recEnd.until)
+      if (recEnd.span === 'date' && !(fields.recur_until && fields.recur_until >= fields.due_date)) { setSaving(false); setError('เลือกวันสิ้นสุดที่ไม่ก่อนกำหนดส่ง'); return }
     }
     const { data, error } = await supabase.from('tasks').insert(fields).select(COLS).single()
     if (error) { setSaving(false); setError(error.message); return }
@@ -647,6 +717,7 @@ function Tasks() {
     setTitle('')
     setDueDate('')
     setRecMode('none')
+    setRecEnd({ span: '', until: '' })
     setStartAt('')
     setRemind(null)
     setFormKey((k) => k + 1)
@@ -696,6 +767,7 @@ function Tasks() {
             <span className="sub">ใช้เวลา</span>
             <input className="input mins" type="number" min="5" max="1440" value={recMin} onChange={(e) => setRecMin(e.target.value)} aria-label="นาทีต่อรอบ" />
             <span className="sub">นาที/รอบ</span>
+            <SpanPicker span={recEnd.span} date={recEnd.until} onChange={(span, until) => setRecEnd({ span, until })} />
           </>
         )}
         <span className="sub">เวลาเริ่ม</span>
