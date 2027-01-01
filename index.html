@@ -308,7 +308,7 @@ async function setDone(task, done) {
   await supabase.from('tasks').update({ recur_spawned: true }).eq('id', task.id)
   return { data: { ...data, recur_spawned: true }, created: ins.data }
 }
-// เติมรอบล่วงหน้า 30 วันให้งาน "ซ้ำตามกำหนด" (รันตอนเปิดแอป; รอบที่มีอยู่แล้วหรือถูกลบจะไม่ถูกสร้างซ้ำ)
+// เติมรอบล่วงหน้าให้งาน "ซ้ำตามกำหนด" (รายเดือน 12 เดือน, รายวัน/สัปดาห์ 60 วัน) (รันตอนเปิดแอป; รอบที่มีอยู่แล้วหรือถูกลบจะไม่ถูกสร้างซ้ำ)
 async function fillSeries() {
   try {
     const { data, error } = await supabase.from('tasks')
@@ -317,13 +317,15 @@ async function fillSeries() {
     if (error || !data) return
     const seen = {}
     const rows = []
-    const limit = addDays(todayStr(), 60)
+    const dayLimit = addDays(todayStr(), 60)
+    const monthLimit = addMonthsStr(todayStr(), 12)
     const ends = {}
     data.forEach((r) => { if (r.recur_until && (!ends[r.series_id] || r.recur_until < ends[r.series_id])) ends[r.series_id] = r.recur_until })
     for (const r of data) {
       if (seen[r.series_id] || !r.recur_anchor || !r.recur_unit) continue
       seen[r.series_id] = true
       const until = ends[r.series_id] || null
+      const limit = r.recur_unit === 'month' ? monthLimit : dayLimit
       for (let k = 0; k < 5000; k++) {
         const d = stepDate(r.recur_anchor, r.recur_every, r.recur_unit, k)
         if (d > limit || (until && d > until)) break
